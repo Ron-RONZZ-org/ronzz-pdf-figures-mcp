@@ -1,7 +1,8 @@
 # pdf-figures-mcp
 
 An MCP tool server that inventories and extracts **figures, tables and captions**
-from research-paper PDFs for the **Veramiko Bibliographer** on
+from research-paper PDFs, and recovers **charts** from an image (or a PDF page)
+as data for **Veramiko Bibliographer** and **Veramiko Plotter** on
 `llm.ronzz.org`.
 
 Pipeline:
@@ -21,6 +22,36 @@ The wiki writer mounts `/figures` read-only and lists it in `uploadDirs`, so the
 | `extract_pdf_figure(filepath, index, pages?, dpi=600, include_caption=false, ocr="auto", ocr_langs="eng")` | Text summary (`local_path`, bytes, dimensions, dpi, caption) + a 1024-px PNG preview. The full-resolution PNG is written under `/figures`. |
 | `render_pdf_region(filepath, page, bbox, dpi=600)` | Same summary for an arbitrary page region (uncaptioned or scanned content). |
 | `extract_pdf_table(filepath, index, dataset?, pdf_file?, pages?, ocr?, ocr_langs?)` | Parses the table at `index` into the shared curated-dataset manifest envelope (`{ manifest, validation_report, manifest_path }`) and returns a 1024-px preview. The envelope is handed to `embeddable-dataset-upsert` unchanged. |
+| `digitize_chart(filepath, hints?, mode="auto")` | Recovers a plot from a PNG/JPEG (or a PDF page) and returns the `chart-ir/1` object plus a review overlay PNG, the IR file path and a report (per-stage status, calibration RMS, rejected blobs, unresolved items). `hints` corrects a stage without re-detecting. |
+
+## Chart IR contract
+
+`digitize_chart` emits `chart-ir/1`, the wire format the **svg-mcp** renderer
+consumes with `add_chart_from_ir`. The schema and a golden example live in
+`contract/chart-ir.schema.json` / `contract/chart-ir.example.json`; this repo
+OWNS them, and svg-mcp pins a verbatim copy (`src/svg_mcp/contract/`).
+
+```json
+{
+  "contract": "chart-ir/1",
+  "chart": { "kind": "scatter", "marker": "circle", "point_labels": true },
+  "x": { "label": "Atomic volume", "scale": "log", "ticks": [1, 10, 100] },
+  "y": { "label": "Young's modulus (GPa)", "scale": "log", "ticks": [1, 10, 100, 1000] },
+  "series": [{ "name": "Elements", "points": [[2.0, 4.9]], "labels": ["Li"] }],
+  "fit": { "from": [1.8, 4.0], "to": [60.0, 600.0], "label": "Best fit line" }
+}
+```
+
+The extractor decides the chart type, the scale and the ticks; the renderer
+never infers them. `hints` is the correction channel:
+
+```json
+{ "plot_rect": [x0, y0, x1, y1],
+  "x": { "label": "…", "scale": "log", "ticks": [1, 10, 100], "factor": 1e-9 },
+  "y": { "…": "…" },
+  "series": ["Elements"], "labels": [["Li", "C"]],
+  "legend": ["Elements", "Best fit line"] }
+```
 
 ## Dataset manifest contract
 
