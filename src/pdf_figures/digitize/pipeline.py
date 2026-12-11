@@ -149,8 +149,8 @@ def digitize(
         "tool_version": tool_version(),
         "stages": {
             "frame": "ok",
-            "x_axis": "ok" if not x_axis.notes else "partial",
-            "y_axis": "ok" if not y_axis.notes else "partial",
+            "x_axis": "partial" if x_axis.partial else "ok",
+            "y_axis": "partial" if y_axis.partial else "ok",
             "marks": "ok",
         },
         "counts": {

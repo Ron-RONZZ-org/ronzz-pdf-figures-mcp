@@ -96,3 +96,37 @@ def test_a_blank_image_is_refused_with_a_fix(tmp_path) -> None:
     Image.new("RGB", (400, 300), "white").save(path)
     with pytest.raises(ChartExtractionError, match="spine|frame"):
         digitize(path, output_dir=tmp_path)
+
+
+def test_a_decade_ladder_is_decoded_from_one_anchor() -> None:
+    from pdf_figures.digitize.axes import _decode_decades
+
+    # Four evenly spaced ticks, one of which OCR read as (nearly) 100: the rest follow.
+    assert _decode_decades([0.0, 10.0, 20.0, 30.0], [None, None, 100.0, None], "x") == [
+        1.0,
+        10.0,
+        100.0,
+        1000.0,
+    ]
+    # A value axis reads upward, so its rows run downward through the exponents.
+    assert _decode_decades([0.0, 10.0, 20.0, 30.0], [None, 100.0, None, None], "y") == [
+        1000.0,
+        100.0,
+        10.0,
+        1.0,
+    ]
+
+
+def test_a_1_2_5_ladder_is_not_decoded() -> None:
+    from pdf_figures.digitize.axes import _decode_decades
+
+    assert _decode_decades([0.0, 10.0, 22.0, 40.0], [1.0, 2.0, 5.0, 10.0], "x") is None
+
+
+def test_an_antialias_cluster_is_not_a_series() -> None:
+    from pdf_figures.digitize.marks import _is_antialias_cluster
+
+    specks = [{"area": 1.0} for _ in range(60)]
+    assert _is_antialias_cluster((84, 84, 84), specks)
+    marks = [{"area": 20.0} for _ in range(14)]
+    assert not _is_antialias_cluster((31, 78, 121), marks)

@@ -23,8 +23,8 @@ SPINE_FRACTION = 0.25
 
 # The label band. Wide enough for a five-digit tick and a `10⁻⁹` note, narrow enough that the
 # plot's own data never leaks into the projection.
-Y_LABEL_BAND = 48
-X_LABEL_BAND = 26
+Y_LABEL_BAND = 18
+X_LABEL_BAND = 12
 
 _OCR_CONFIG = "--psm 7 -c tessedit_char_whitelist=0123456789.,eE-+− -c classify_bln_numeric_mode=1"
 
@@ -88,6 +88,8 @@ class AxisCalibration:
     intercept: float
     rms: float
     notes: list[str] = field(default_factory=list)
+    partial: bool = False
+    """True when a value had to be inferred (an unreadable label) or the fit is poor."""
 
     def value_at(self, position: float) -> float:
         """The value at a pixel position, on whichever scale was fitted."""
@@ -203,13 +205,29 @@ def _tick_positions(raster: Raster, rect: PlotRect, axis: str) -> list[float]:
     return found
 
 
+def _read_crop(image: Image.Image) -> str:
+    image = ImageOps.autocontrast(image)
+    scale = max(2, int(round(64 / max(1, image.height))))
+    image = image.resize((image.width * scale, image.height * scale), Image.Resampling.LANCZOS)
+    text = pytesseract.image_to_string(image, config=_OCR_CONFIG)
+    return " ".join(text.split()).strip()
+
+
 def _ocr_tick(raster: Raster, rect: PlotRect, position: float, axis: str) -> str:
-    """Read one tick's label. Small crops are upscaled; Tesseract needs the pixels it lacks."""
+    """Read one tick's label. Small crops are upscaled; Tesseract needs the pixels it lacks.
+
+    A value axis is often exported with its tick labels ROTATED (PowerPoint prints them
+    bottom-to-top), which reads as noise upright. Each crop is therefore also tried rotated
+    both ways, and the first orientation that parses as a number wins; the upright reading is
+    preferred when several do.
+    """
     rgb = raster.rgb
     if axis == "y":
         left = max(0, int(rect.x0) - Y_LABEL_BAND)
+        # A rotated label is as TALL as its text is long (a four-digit decade is ~30 px), so
+        # the crop reaches well past the tick while staying clear of the neighbour 80 px away.
         crop = rgb[
-            max(0, int(position) - 7) : int(position) + 8,
+            max(0, int(position) - 18) : int(position) + 19,
             left : max(left + 1, int(rect.x0) - 3),
         ]
     else:
@@ -220,12 +238,14 @@ def _ocr_tick(raster: Raster, rect: PlotRect, position: float, axis: str) -> str
         ]
     if crop.size == 0:
         return ""
-    image = Image.fromarray(crop).convert("L")
-    image = ImageOps.autocontrast(image)
-    scale = max(2, int(round(64 / max(1, image.height))))
-    image = image.resize((image.width * scale, image.height * scale), Image.Resampling.LANCZOS)
-    text = pytesseract.image_to_string(image, config=_OCR_CONFIG)
-    return " ".join(text.split()).strip()
+    upright = Image.fromarray(crop).convert("L")
+    readings = [_read_crop(upright)]
+    for angle in (270, 90):
+        readings.append(_read_crop(upright.rotate(angle, expand=True)))
+    for text in readings:
+        if _parse_number(text) is not None:
+            return text
+    return readings[0]
 
 
 def _parse_number(text: str) -> float | None:
@@ -241,6 +261,40 @@ def _parse_number(text: str) -> float | None:
     except ValueError:
         return None
     return value if np.isfinite(value) else None
+
+
+def _power_of_ten(value: float | None) -> int | None:
+    """The exponent when ``value`` is within 5 % of a power of ten, else None."""
+    if value is None or value <= 0:
+        return None
+    exponent = round(float(np.log10(value)))
+    return exponent if abs(value / (10.0**exponent) - 1.0) <= 0.05 else None
+
+
+def _decode_decades(
+    positions: list[float], values: list[float | None], axis: str
+) -> list[float] | None:
+    """Decode uniformly spaced ticks as a decade ladder, anchored on what OCR did read.
+
+    A scientific log axis is usually 1·10ⁿ, 10·10ⁿ, … at EQUAL spacing — and at six pixels of
+    text OCR will misread two labels in three. The spacing is the evidence that survives: when
+    the ticks are evenly spaced and one label is (nearly) a power of ten, the ladder follows
+    arithmetically. A 1/2/5 ladder is not evenly spaced, so this cannot fire on one.
+    """
+    if len(positions) < 3:
+        return None
+    gaps = np.diff(np.asarray(positions))
+    if gaps.std() / max(abs(gaps.mean()), 1e-9) > 0.08:
+        return None
+    anchors = [(index, _power_of_ten(value)) for index, value in enumerate(values)]
+    anchors = [(index, exponent) for index, exponent in anchors if exponent is not None]
+    if not anchors:
+        return None
+    index, exponent = max(anchors, key=lambda item: abs(item[1]))
+    # A value axis is read upward: its rows run top-to-bottom, so the exponent FALLS with the
+    # pixel position. A category/numeric x runs left-to-right and rises.
+    step = -1 if axis == "y" else 1
+    return [10.0 ** (exponent + step * (slot - index)) for slot in range(len(positions))]
 
 
 def _fit(positions: list[float], values: list[float], scale: str) -> tuple[float, float, float]:
@@ -302,6 +356,14 @@ def calibrate_axis(
             text = _ocr_tick(raster, rect, position, name)
             ticks.append(Tick(position=position, text=text, value=_parse_number(text)))
 
+    decoded = _decode_decades(positions, [tick.value for tick in ticks], name)
+    if decoded is not None:
+        for tick, value in zip(ticks, decoded, strict=True):
+            tick.value = value
+        notes = "tick values decoded as a decade ladder from the evenly spaced ticks"
+    else:
+        notes = ""
+
     known_positions = [tick.position for tick in ticks if tick.value is not None]
     known_values = [tick.value for tick in ticks if tick.value is not None]
     if len(known_positions) < 2:
@@ -337,6 +399,11 @@ def calibrate_axis(
         calibration.notes.append(
             f"{filled} {name}-tick label(s) were unreadable and were filled from the fitted scale"
         )
+    if notes:
+        calibration.notes.append(f"{name}-axis {notes}")
+    if filled:
+        calibration.partial = True
     if rms > 0.02:
         calibration.notes.append(f"{name}-axis calibration residual is high ({rms:.3g})")
+        calibration.partial = True
     return calibration
