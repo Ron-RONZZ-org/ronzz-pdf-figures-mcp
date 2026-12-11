@@ -5,6 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PDF_FIGURES_ALLOWED_ROOTS=/app/backend/data/uploads:/figures \
     PDF_FIGURES_OUTPUT_DIR=/figures \
+    PDF_FIGURES_CONTRACT_DIR=/app/contract \
     PORT=8000
 
 RUN apt-get update \
@@ -22,6 +23,7 @@ ENV TESSDATA_PREFIX=/usr/share/tessdata
 
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
+COPY contract ./contract
 COPY src ./src
 RUN pip install --no-cache-dir .
 
