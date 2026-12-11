@@ -3,6 +3,8 @@
 Tools:
   list_pdf_figures   inventory (no images)
   extract_pdf_figure one figure/table as a full-resolution PNG + preview
+  extract_pdf_table  one table as a curated-dataset manifest envelope
+  digitize_chart     a plot image (or PDF page) as a chart IR + review overlay
   render_pdf_region  escape hatch for an arbitrary page region
 """
 
@@ -21,6 +23,8 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ImageContent, TextContent
 
 from .detect import BBox
+from .digitize import digitize
+from .errors import ChartExtractionError
 from .inventory import Inventory, build_inventory
 from .manifest import build_envelope, build_manifest, slug, write_envelope
 from .paths import AllowedRoots, PathNotAllowed
@@ -48,6 +52,31 @@ def _resolve(filepath: str) -> Path:
         raise ValueError(str(error)) from error
     if path.suffix.lower() != ".pdf":
         raise ValueError(f"{path.name!r} is not a PDF (expected a .pdf file).")
+    return path
+
+
+_FIGURE_SUFFIXES = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".bmp",
+    ".gif",
+    ".tif",
+    ".tiff",
+    ".pdf",
+}
+
+
+def _resolve_figure(filepath: str) -> Path:
+    """A path inside the allowed roots that is a raster image or a PDF."""
+    try:
+        path = ALLOWED_ROOTS.resolve(filepath)
+    except PathNotAllowed as error:
+        raise ValueError(str(error)) from error
+    if path.suffix.lower() not in _FIGURE_SUFFIXES:
+        allowed = ", ".join(sorted(_FIGURE_SUFFIXES))
+        raise ValueError(f"{path.name!r} is not a figure ({allowed}).")
     return path
 
 
@@ -256,6 +285,53 @@ def extract_pdf_table(
     return [
         TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False, indent=1)),
         _image_block(preview),
+    ]
+
+
+@mcp.tool(
+    name="digitize_chart",
+    description=(
+        "Recover a chart from an image (PNG/JPEG/…) or from a PDF page and return its chart IR "
+        "(contract chart-ir/1) plus a review overlay. The extractor locates the two axis rules, "
+        "reads the tick labels with Tesseract, fits linear-or-log calibration per axis, groups "
+        "the marks by colour and maps them to data units; a dense curve is traced down the "
+        "columns instead of being read as dots. The JSON result carries the renderable IR "
+        "(series, ticks, fit, legend hints), the paths of the IR file and the overlay PNG under "
+        "the shared output dir, and a report (per-stage status, calibration RMS, rejected blobs, "
+        "unresolved items). Pass hints to correct a stage without re-detecting: "
+        "{'plot_rect':[x0,y0,x1,y1], 'x':{'label','scale','ticks':[…],'factor'}, 'y':{…}, "
+        "'series':['Elements'], 'labels':[[…]], 'legend':[…], 'title','width','height',"
+        "'page'}. Inspect the overlay before trusting the data; render the IR with svg-mcp "
+        "add_chart_from_ir, then edit labels and attribution there."
+    ),
+)
+def digitize_chart(
+    filepath: str,
+    hints: dict | str | None = None,
+    mode: str = "auto",
+) -> list[TextContent | ImageContent]:
+    path = _resolve_figure(filepath)
+    if isinstance(hints, str):
+        try:
+            hints = json.loads(hints)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"hints is not valid JSON: {error}") from error
+    if hints is not None and not isinstance(hints, dict):
+        raise ValueError("hints must be an object (or a JSON object string)")
+    try:
+        result = digitize(path, hints=hints, mode=mode)
+    except ChartExtractionError as error:
+        raise ValueError(str(error)) from error
+    overlay = Path(result.overlay_path).read_bytes()
+    payload = {
+        "ir": result.ir,
+        "ir_path": result.ir_path,
+        "overlay_path": result.overlay_path,
+        "report": result.report,
+    }
+    return [
+        TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, indent=1)),
+        _image_block(overlay),
     ]
 
 

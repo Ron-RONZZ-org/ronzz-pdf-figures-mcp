@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "pdf-figures-mcp"
 version = "0.1.0"
-description = "MCP server that inventories and extracts figures, tables and captions from PDF research papers."
+description = "MCP server that inventories and extracts figures, tables and captions from PDF research papers, and recovers charts from images."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "AGPL-3.0-or-later" }
@@ -13,11 +13,16 @@ dependencies = [
     "pymupdf>=1.24",
     "pillow>=10",
     "mcp>=1.9",
+    # Chart digitisation: the ink mask, the colour clusters and the connected components are
+    # numpy/scipy work; jsonschema guards the pinned chart-ir/1 contract at the boundary.
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "pytesseract>=0.3.10",
+    "jsonschema>=4",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "jsonschema>=4",
     "pytest>=8",
     "reportlab>=4",
     "ruff>=0.6",
