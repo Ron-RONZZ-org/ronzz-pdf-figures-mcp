@@ -144,35 +144,79 @@ def _is_text_colour(raster: Raster, colour: tuple[int, int, int]) -> bool:
     return high - low < 24 and (sum(colour) / 3.0) < 120.0
 
 
-def _drop_glyph_rows(
-    props: list[dict[str, float]], raster: Raster, colour: tuple[int, int, int], rect: PlotRect
-) -> tuple[list[dict[str, float]], int]:
-    """Remove glyphs that pass the shape filters but sit in a compact row like text.
+def _is_antialias_cluster(colour: tuple[int, int, int], props: list[dict[str, float]]) -> bool:
+    """A neutral colour made of hundreds of 1-px specks is text, a grid, or their anti-aliasing.
 
-    A legend inside the plot is the common failure: its digits are small, compact and solid,
-    exactly like a marker. The discriminator is colour first — text is the chart's neutral ink,
-    where data is a series colour — and row compactness second. A row of black data markers
-    would survive; a black legend does not.
+    A real series — even a grey one — is drawn as solid marks of tens of pixels. Text and dotted
+    grids shatter into single pixels when the cluster is keyed on an exact colour, which is what
+    makes them look like hundreds of tiny points. Count and median area settle it: no datum is
+    one pixel, and no chart has forty hundred-pixel data points.
     """
-    if not _is_text_colour(raster, colour):
-        return props, 0
-    rows: dict[int, list[int]] = {}
-    for index, item in enumerate(props):
-        if item["w"] <= 9 and item["h"] <= 12:
-            rows.setdefault(int(round(item["y"] / 4.0)), []).append(index)
-    drop: set[int] = set()
-    for indices in rows.values():
-        if not 3 <= len(indices) <= 16:
+    if len(props) < 40:
+        return False
+    areas = sorted(item["area"] for item in props)
+    median = areas[len(areas) // 2]
+    neutral = max(colour) - min(colour) < 24
+    return neutral and median <= 6.0
+
+
+def _text_rows(props: list[dict[str, float]]) -> list[list[dict[str, float]]]:
+    """Group small components into text lines: a glyph sits a few pixels from its neighbours."""
+    small = sorted(
+        (item for item in props if item["w"] <= 10 and item["h"] <= 12),
+        key=lambda item: item["y"],
+    )
+    groups: list[list[dict[str, float]]] = []
+    for item in small:
+        for group in groups:
+            if abs(item["y"] - group[-1]["y"]) <= 5.0:
+                group.append(item)
+                break
+        else:
+            groups.append([item])
+    return groups
+
+
+def _is_text_line(group: list[dict[str, float]], rect: PlotRect) -> bool:
+    if len(group) < 3:
+        return False
+    ordered = sorted(group, key=lambda item: item["x"])
+    span = ordered[-1]["right"] - ordered[0]["left"]
+    gaps = [
+        ordered[index + 1]["left"] - ordered[index]["right"] for index in range(len(ordered) - 1)
+    ]
+    return span <= 0.6 * rect.width and all(-1.0 <= gap <= 12.0 for gap in gaps)
+
+
+def _text_mask(clusters: list, raster: Raster, rect: PlotRect) -> tuple[np.ndarray, int]:
+    """A mask of the chart's own TEXT, built before the marks are read.
+
+    Labels inside the plot (the element symbols on a periodic trend, a legend) are small,
+    compact and solid — exactly like a marker, and their anti-aliased edges are grey rings that
+    look like more markers. The discriminator is colour and typography: neutral ink, small
+    glyphs, set in tight rows. Removing those pixels before clustering is what stops the text
+    from becoming a series of two hundred points.
+    """
+    mask = np.zeros(raster.ink.shape, dtype=bool)
+    count = 0
+    for cluster in clusters:
+        if not _is_text_colour(raster, cluster.colour):
             continue
-        ordered = sorted(indices, key=lambda i: props[i]["x"])
-        span = props[ordered[-1]]["right"] - props[ordered[0]]["left"]
-        gaps = [
-            props[ordered[i + 1]]["left"] - props[ordered[i]]["right"]
-            for i in range(len(ordered) - 1)
+        props = [
+            item for item in blob_properties(cluster.mask, cluster.labels) if _inside(rect, item)
         ]
-        if span <= 0.4 * rect.width and all(-1.0 <= gap <= 6.0 for gap in gaps):
-            drop.update(ordered)
-    return [item for index, item in enumerate(props) if index not in drop], len(drop)
+        for group in _text_rows(props):
+            if not _is_text_line(group, rect):
+                continue
+            count += len(group)
+            for item in group:
+                # The box is grown by a pixel: a glyph's anti-aliased edge is a grey ring
+                # that would otherwise survive as a marker of its own.
+                mask[
+                    max(0, int(item["top"]) - 1) : int(item["bottom"]) + 2,
+                    max(0, int(item["left"]) - 1) : int(item["right"]) + 2,
+                ] = True
+    return ndimage.binary_dilation(mask, iterations=2), count
 
 
 def trace_series(
@@ -222,7 +266,7 @@ def _rule_components(
     return rules
 
 
-def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 8) -> MarkAnalysis:
+def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 10) -> MarkAnalysis:
     """Recover every series, the straight fits, and the counts of what was thrown away.
 
     Two passes. The first finds the drawn rules — a fit line, a leader line, a stray segment —
@@ -238,6 +282,8 @@ def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 8) -> Mar
     max_area = max(30.0, 0.002 * rect.width * rect.height)
 
     clusters = colour_clusters(raster)
+    text_mask, text_count = _text_mask(clusters, raster, rect)
+    rejected["text"] += text_count
     furniture = np.zeros(raster.ink.shape, dtype=bool)
     for cluster in clusters:
         props = blob_properties(cluster.mask, cluster.labels)
@@ -257,7 +303,13 @@ def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 8) -> Mar
         if len(series) >= max_series:
             notes.append(f"stopped after {max_series} colour clusters; a chart with more is rare")
             break
-        mask = cluster.mask
+        cluster_props = blob_properties(cluster.mask, cluster.labels)
+        if _is_antialias_cluster(cluster.colour, cluster_props):
+            rejected["text"] += len(cluster_props)
+            continue
+        mask = cluster.mask & ~text_mask
+        if int(mask.sum()) < 8:
+            continue
         if bridge.any():
             # Close only ACROSS the detected rules, never everywhere: a global closing would
             # merge two honest neighbours, which is a worse error than a lost half-dot.
@@ -267,8 +319,6 @@ def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 8) -> Mar
         props = blob_properties(mask, labels)
         inside = [item for item in props if _inside(rect, item)]
         rejected["outside"] += len(props) - len(inside)
-        inside, text_count = _drop_glyph_rows(inside, raster, cluster.colour, rect)
-        rejected["text"] += text_count
 
         markers: list[tuple[float, float]] = []
         for item in inside:

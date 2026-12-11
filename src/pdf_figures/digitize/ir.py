@@ -70,6 +70,7 @@ class IROptions:
     legend: list[str] | None = None
     width: float = 720.0
     height: float = 375.0
+    fit: dict[str, Any] | None = None
 
     @classmethod
     def from_hints(cls, hints: dict[str, Any] | None) -> IROptions:
@@ -98,6 +99,8 @@ class IROptions:
             options.width = float(hints["width"])
         if hints.get("height") is not None:
             options.height = float(hints["height"])
+        if isinstance(hints.get("fit"), dict):
+            options.fit = hints["fit"]
         return options
 
 
@@ -176,7 +179,14 @@ def build_ir(
         "height": options.height,
     }
     ir["source"] = {**source, "plot_rect": list(source.get("plot_rect", rect.as_list()))}
-    if fits:
+    if options.fit is not None:
+        fit = options.fit
+        ir["fit"] = {
+            "from": [float(value) for value in fit["from"]],
+            "to": [float(value) for value in fit["to"]],
+            "label": str(fit.get("label", "")),
+        }
+    elif fits:
         longest = max(fits, key=lambda fit: fit.length)
         ir["fit"] = {
             "from": [
