@@ -1,4 +1,16 @@
-# Dataset manifest contract (pinned)
+# Shared contracts
+
+## chart-ir/1 (owned here)
+
+`chart-ir.schema.json` and `chart-ir.example.json` describe the chart the
+`digitize_chart` tool recovers and the **svg-mcp** renderer draws
+(`add_chart_from_ir`). This repository OWNS the schema; svg-mcp pins a verbatim
+copy under `src/svg_mcp/contract/` and refreshes it with
+`tools/sync-chart-ir.sh`. Changing a field here is a contract change: update the
+example, the svg-mcp pin and its `tests/test_chart_ir_pin.py` in the same
+change.
+
+## Dataset manifest contract (pinned)
 
 These files are copied **verbatim** from the ronzz-wikibase EmbeddableContent
 extension (`extensions/EmbeddableContent/contract/`), emitted by
