@@ -344,10 +344,12 @@ def calibrate_axis(
 
     explicit = hints.get("ticks")
     ticks: list[Tick] = []
+    hinted = False
     if isinstance(explicit, list) and len(explicit) == len(positions):
         # Positions run top-to-bottom or left-to-right; the caller states values in increasing
         # order, which is the direction the axis READS. A value axis therefore pairs its
         # ascending values with its descending pixel rows.
+        hinted = True
         ordered = list(explicit) if name == "x" else list(reversed(explicit))
         for position, value in zip(positions, ordered, strict=True):
             ticks.append(Tick(position=position, text=str(value), value=float(value)))
@@ -356,7 +358,7 @@ def calibrate_axis(
             text = _ocr_tick(raster, rect, position, name)
             ticks.append(Tick(position=position, text=text, value=_parse_number(text)))
 
-    decoded = _decode_decades(positions, [tick.value for tick in ticks], name)
+    decoded = None if hinted else _decode_decades(positions, [tick.value for tick in ticks], name)
     if decoded is not None:
         for tick, value in zip(ticks, decoded, strict=True):
             tick.value = value

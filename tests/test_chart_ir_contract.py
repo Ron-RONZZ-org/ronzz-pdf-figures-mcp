@@ -76,3 +76,46 @@ def test_build_ir_round_trips_through_the_schema() -> None:
     )
     assert ir["series"][0]["points"] == [[1.0, 1.0], [9.0, 9.0]]
     validate(ir)
+
+
+BAR_EXAMPLE = {
+    "contract": "chart-ir/1",
+    "chart": {"kind": "bar", "categories": ["low", "high"]},
+    "x": {"label": "Condition"},
+    "y": {"label": "Detection rate", "scale": "linear", "ticks": [0, 0.5, 1]},
+    "series": [{"name": "detection", "values": [0.41, 0.63], "source_colour": "#1f4e79"}],
+}
+
+HISTOGRAM_EXAMPLE = {
+    "contract": "chart-ir/1",
+    "chart": {"kind": "histogram", "bin_edges": [0, 1, 2, 3]},
+    "x": {"label": "Value", "scale": "linear", "ticks": [0, 1, 2, 3]},
+    "y": {"label": "Count", "scale": "linear", "ticks": [0, 2, 4, 6]},
+    "series": [{"name": "sample", "counts": [2, 6, 4], "source_colour": "#1f4e79"}],
+}
+
+
+def test_bar_and_histogram_examples_validate() -> None:
+    validate(BAR_EXAMPLE)
+    validate(HISTOGRAM_EXAMPLE)
+
+
+def test_a_bar_series_needs_one_value_per_category() -> None:
+    broken = copy.deepcopy(BAR_EXAMPLE)
+    broken["series"][0]["values"] = [0.41]
+    with pytest.raises(ChartExtractionError, match="series/0/values"):
+        validate(broken)
+
+
+def test_histogram_edges_must_ascend() -> None:
+    broken = copy.deepcopy(HISTOGRAM_EXAMPLE)
+    broken["chart"]["bin_edges"] = [0, 2, 1, 3]
+    with pytest.raises(ChartExtractionError, match="bin_edges"):
+        validate(broken)
+
+
+def test_a_bar_chart_may_not_carry_points() -> None:
+    broken = copy.deepcopy(BAR_EXAMPLE)
+    broken["series"][0]["points"] = [[0, 0.41]]
+    with pytest.raises(ChartExtractionError, match="series/0"):
+        validate(broken)

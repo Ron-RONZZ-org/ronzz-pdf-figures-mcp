@@ -22,7 +22,7 @@ The wiki writer mounts `/figures` read-only and lists it in `uploadDirs`, so the
 | `extract_pdf_figure(filepath, index, pages?, dpi=600, include_caption=false, ocr="auto", ocr_langs="eng")` | Text summary (`local_path`, bytes, dimensions, dpi, caption) + a 1024-px PNG preview. The full-resolution PNG is written under `/figures`. |
 | `render_pdf_region(filepath, page, bbox, dpi=600)` | Same summary for an arbitrary page region (uncaptioned or scanned content). |
 | `extract_pdf_table(filepath, index, dataset?, pdf_file?, pages?, ocr?, ocr_langs?)` | Parses the table at `index` into the shared curated-dataset manifest envelope (`{ manifest, validation_report, manifest_path }`) and returns a 1024-px preview. The envelope is handed to `embeddable-dataset-upsert` unchanged. |
-| `digitize_chart(filepath, hints?, mode="auto")` | Recovers a plot from a PNG/JPEG (or a PDF page) and returns the `chart-ir/1` object plus a review overlay PNG, the IR file path and a report (per-stage status, calibration RMS, rejected blobs, unresolved items). `hints` corrects a stage without re-detecting. |
+| `digitize_chart(filepath, hints?, mode="auto")` | Recovers a scatter, line, bar or histogram chart from a PNG/JPEG (or a PDF page) and returns the `chart-ir/1` object plus a review overlay PNG, the IR file path and a report (per-stage status, calibration RMS, rejected blobs, unresolved items). `hints` corrects a stage without re-detecting. |
 
 ## Chart IR contract
 
@@ -43,15 +43,25 @@ OWNS them, and svg-mcp pins a verbatim copy (`src/svg_mcp/contract/`).
 ```
 
 The extractor decides the chart type, the scale and the ticks; the renderer
-never infers them. `hints` is the correction channel:
+never infers them. `chart.kind` is `scatter`/`line` (points), `bar`
+(`chart.categories` + `series[].values`) or `histogram` (ascending
+`chart.bin_edges` + `series[].counts`). `hints` is the correction channel:
 
 ```json
 { "plot_rect": [x0, y0, x1, y1],
-  "x": { "label": "…", "scale": "log", "ticks": [1, 10, 100], "factor": 1e-9 },
+  "x": { "label": "…", "scale": "log", "ticks": [1, 10, 100], "factor": 1e-9,
+        "categories": ["low", "high"] },
   "y": { "…": "…" },
+  "chart": { "kind": "bar" },
   "series": ["Elements"], "labels": [["Li", "C"]],
   "legend": ["Elements", "Best fit line"] }
 ```
+
+- Bars are detected as solid axis-aligned rectangles larger than a marker, sharing a baseline
+  edge. Separate bars (with gaps) become a `bar` chart: pass `hints.x.categories` when Tesseract
+  cannot read the category labels. Adjacent same-colour bars become a `histogram` (numeric x
+  axis; `chart.bin_edges` from the bar edges, `series[].counts` from the bar heights). Override
+  the automatic choice with `hints.chart.kind`.
 
 ## Dataset manifest contract
 

@@ -10,13 +10,14 @@ from pathlib import Path
 from typing import Any
 
 import pymupdf
-from PIL import Image
+import pytesseract
+from PIL import Image, ImageOps
 
 from ..errors import ChartExtractionError
-from .axes import PlotRect, calibrate_axis, find_plot_rect
+from .axes import AxisCalibration, PlotRect, calibrate_axis, find_plot_rect
 from .image import Raster, load_raster, raster_from_image
 from .ir import IROptions, build_ir, tool_version, write_ir
-from .marks import analyse_marks, trace_series
+from .marks import BarCandidate, analyse_marks, trace_series
 from .overlay import draw_overlay
 
 OUTPUT_DIR = Path(os.environ.get("PDF_FIGURES_OUTPUT_DIR", "/figures"))
@@ -44,6 +45,84 @@ def _rect_from_hint(hint: object) -> PlotRect | None:
     except (TypeError, ValueError):
         return None
     return PlotRect(x0=x0, y0=y0, x1=x1, y1=y1)
+
+
+def _contiguous(rects: list[tuple[float, float, float, float]]) -> bool:
+    """True when adjacent bars touch (within antialiasing): a histogram, not a bar chart."""
+    ordered = sorted(rects, key=lambda item: item[0])
+    if len(ordered) < 2:
+        return False
+    widths = sorted(rect[2] - rect[0] for rect in ordered)
+    median_width = widths[len(widths) // 2]
+    tolerance = max(2.0, 0.08 * max(1.0, median_width))
+    return all(
+        next_rect[0] - prev_rect[2] <= tolerance
+        for prev_rect, next_rect in zip(ordered, ordered[1:], strict=False)
+    )
+
+
+def _read_category_label(raster: Raster, rect: PlotRect, center_x: float) -> str:
+    """OCR the category label under one bar/category centre."""
+    top = min(raster.height - 1, int(rect.y1) + 3)
+    bottom = min(raster.height, top + 36)
+    half = 42
+    left = max(0, int(center_x) - half)
+    right = min(raster.width, int(center_x) + half)
+    crop = raster.rgb[top:bottom, left:right]
+    if crop.size == 0:
+        return ""
+    image = ImageOps.autocontrast(Image.fromarray(crop).convert("L"))
+    scale = max(2, int(round(56 / max(1, image.height))))
+    image = image.resize((image.width * scale, image.height * scale), Image.Resampling.LANCZOS)
+    try:
+        text = pytesseract.image_to_string(image, config="--psm 7")
+    except pytesseract.TesseractNotFoundError as exc:
+        raise ChartExtractionError(
+            "category labels could not be read (Tesseract is not installed); "
+            "pass hints.x.categories in draw order"
+        ) from exc
+    return " ".join(text.split()).strip()
+
+
+def _category_centres(bars: list[BarCandidate]) -> list[float]:
+    """One x centre per category; grouped bars of each category average to its centre."""
+    ordered = sorted(bars, key=lambda item: min(box[0] for box in item.rects))
+    count = max(len(item.rects) for item in ordered)
+    if any(len(item.rects) != count for item in ordered):
+        raise ChartExtractionError(
+            "bar series have different bar counts; grouped bars need one bar per series "
+            "per category"
+        )
+    sorted_rects = [sorted(item.rects, key=lambda box: box[0]) for item in ordered]
+    return [
+        sum((rects[index][0] + rects[index][2]) / 2.0 for rects in sorted_rects) / len(sorted_rects)
+        for index in range(count)
+    ]
+
+
+def _bar_categories(
+    raster: Raster,
+    rect: PlotRect,
+    bars: list[BarCandidate],
+    supplied: list[str] | None,
+) -> tuple[list[str], int]:
+    centres = _category_centres(bars)
+    if supplied is not None:
+        if len(supplied) != len(centres):
+            raise ChartExtractionError(
+                f"hints.x.categories supplied {len(supplied)} labels but {len(centres)} "
+                "bar categories were found"
+            )
+        return supplied, 0
+    labels: list[str] = []
+    missing = 0
+    for index, centre in enumerate(centres):
+        text = _read_category_label(raster, rect, centre)
+        if not text:
+            missing += 1
+            text = str(index + 1)
+        labels.append(text)
+    return labels, missing
 
 
 def _load(path: Path, hints: dict[str, Any]) -> tuple[Raster, str]:
@@ -86,30 +165,59 @@ def digitize(
 
     raster, kind = _load(path, hints)
     rect = _rect_from_hint(hints.get("plot_rect")) or find_plot_rect(raster.ink)
-    x_axis = calibrate_axis(raster, rect, name="x", hints=hints.get("x"))  # type: ignore[arg-type]
-    y_axis = calibrate_axis(raster, rect, name="y", hints=hints.get("y"))  # type: ignore[arg-type]
-    marks = analyse_marks(raster, rect)
-    if not marks.series:
-        raise ChartExtractionError(
-            "no data marks were found inside the plot area. The frame and axes were read, but "
-            "every blob was rejected as text, a rule or noise; pass hints.plot_rect to correct "
-            "the frame, or crop the figure to the plot."
-        )
-    if mode == "trace":
-        for candidate in marks.series:
-            if candidate.mask is None:
-                continue
-            traced = trace_series(candidate.mask, rect)
-            if len(traced) >= 20:
-                candidate.points = traced
-                candidate.mode = "trace"
-
     options = IROptions.from_hints(hints)
+    marks = analyse_marks(raster, rect)
+    notes = list(marks.notes)
+    x_axis: AxisCalibration | None = None
+
+    if marks.bars:
+        y_axis = calibrate_axis(raster, rect, name="y", hints=hints.get("y"))  # type: ignore[arg-type]
+        chart_kind = options.chart_kind
+        if chart_kind not in ("bar", "histogram"):
+            largest = max(marks.bars, key=lambda candidate: candidate.count)
+            chart_kind = "histogram" if _contiguous(largest.rects) else "bar"
+        options.chart_kind = chart_kind
+        if chart_kind == "histogram":
+            x_axis = calibrate_axis(raster, rect, name="x", hints=hints.get("x"))  # type: ignore[arg-type]
+            if len(marks.bars) > 1:
+                notes.append(
+                    "multiple colours found in a histogram; only the largest bar series was used"
+                )
+        else:
+            options.categories, missing = _bar_categories(
+                raster, rect, marks.bars, options.categories
+            )
+            if missing:
+                notes.append(
+                    f"{missing} bar category label(s) were not read; supply hints.x.categories"
+                )
+    else:
+        x_axis = calibrate_axis(raster, rect, name="x", hints=hints.get("x"))  # type: ignore[arg-type]
+        y_axis = calibrate_axis(raster, rect, name="y", hints=hints.get("y"))  # type: ignore[arg-type]
+        if not marks.series:
+            raise ChartExtractionError(
+                "no data marks were found inside the plot area. The frame and axes were read, "
+                "but every blob was rejected as text, a rule or noise; pass hints.plot_rect to "
+                "correct the frame, or crop the figure to the plot."
+            )
+        if mode == "trace":
+            for candidate in marks.series:
+                if candidate.mask is None:
+                    continue
+                traced = trace_series(candidate.mask, rect)
+                if len(traced) >= 20:
+                    candidate.points = traced
+                    candidate.mode = "trace"
+
     source = {
         "path": str(path),
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "kind": "pdf" if kind.startswith("pdf") else "raster",
-        "mode": "trace" if all(item.mode == "trace" for item in marks.series) else "points",
+        "mode": (
+            "bars"
+            if marks.bars
+            else ("trace" if all(item.mode == "trace" for item in marks.series) else "points")
+        ),
         "width": raster.width,
         "height": raster.height,
         "plot_rect": rect.as_list(),
@@ -122,12 +230,19 @@ def digitize(
         series=marks.series,
         fits=marks.fits,
         options=options,
+        bars=marks.bars if marks.bars else None,
     )
 
     name = _slug(stem or path.stem)
     ir_path = write_ir(ir, output_dir / f"{name}-chart-ir.json")
     overlay_path = draw_overlay(
-        raster, rect, x_axis, y_axis, marks.series, output_dir / f"{name}-overlay.png"
+        raster,
+        rect,
+        x_axis,
+        y_axis,
+        marks.series,
+        output_dir / f"{name}-overlay.png",
+        bars=marks.bars if marks.bars else None,
     )
 
     unresolved: list[str] = []
@@ -139,27 +254,31 @@ def digitize(
         unresolved.append("series names were not read; supply hints.series in series order")
     if marks.fits and not options.legend:
         unresolved.append("a straight line was detected; its name was not read (fit label assumed)")
-    unresolved.extend(x_axis.notes)
+    if x_axis is not None:
+        unresolved.extend(x_axis.notes)
     unresolved.extend(y_axis.notes)
-    unresolved.extend(marks.notes)
+    unresolved.extend(notes)
 
+    bars_count = sum(item.count for item in marks.bars)
     report = {
         "contract": "chart-ir/1",
         "tool": "figures-mcp",
         "tool_version": tool_version(),
+        "chart_kind": ir["chart"]["kind"],
         "stages": {
             "frame": "ok",
-            "x_axis": "partial" if x_axis.partial else "ok",
+            "x_axis": "ok" if x_axis is None else ("partial" if x_axis.partial else "ok"),
             "y_axis": "partial" if y_axis.partial else "ok",
             "marks": "ok",
         },
         "counts": {
-            "series": len(marks.series),
-            "points": sum(item.count for item in marks.series),
+            "series": len(ir["series"]),
+            "points": sum(item.count for item in marks.series) + bars_count,
+            "bars": bars_count,
             "fits": len(marks.fits),
         },
         "calibration": {
-            "x": {"scale": x_axis.scale, "rms": round(x_axis.rms, 6)},
+            "x": (None if x_axis is None else {"scale": x_axis.scale, "rms": round(x_axis.rms, 6)}),
             "y": {"scale": y_axis.scale, "rms": round(y_axis.rms, 6)},
         },
         "rejected": marks.rejected,
