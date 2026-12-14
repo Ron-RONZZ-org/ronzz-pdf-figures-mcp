@@ -36,6 +36,13 @@ FIT_STRAIGHTNESS = 1.8
 # Above this many blobs in one colour group, the group is a drawn curve, not a scatter.
 TRACE_THRESHOLD = 250
 
+# A bar is a solid, axis-aligned rectangle. It must be larger than a marker box (or a large
+# filled blob), filled nearly to its bounding box, and sit on the chart's zero/baseline.
+BAR_FILL = 0.8
+BAR_MIN_AREA = 30.0
+BAR_MIN_SIDE = 3.0
+BAR_BASELINE_TOLERANCE = 6.0
+
 
 @dataclass(slots=True)
 class SeriesCandidate:
@@ -49,6 +56,18 @@ class SeriesCandidate:
     @property
     def count(self) -> int:
         return len(self.points)
+
+
+@dataclass(slots=True)
+class BarCandidate:
+    """One colour's solid bars, as ``(left, top, right, bottom)`` boxes in image pixels."""
+
+    colour: str
+    rects: list[tuple[float, float, float, float]] = field(default_factory=list)
+
+    @property
+    def count(self) -> int:
+        return len(self.rects)
 
 
 @dataclass(slots=True)
@@ -67,6 +86,7 @@ class MarkAnalysis:
     fits: list[FittedLine]
     rejected: dict[str, int]
     notes: list[str]
+    bars: list[BarCandidate] = field(default_factory=list)
 
 
 def _inside(rect: PlotRect, props: dict[str, float]) -> bool:
@@ -89,6 +109,112 @@ def _is_axis_aligned(props: dict[str, float]) -> bool:
     long_side = max(props["w"], props["h"])
     short_side = max(1.0, min(props["w"], props["h"]))
     return long_side / short_side > 6.0
+
+
+def _is_bar_shape(props: dict[str, float]) -> bool:
+    """A solid axis-aligned rectangle larger than a marker box.
+
+    The fill test rejects circles (≈0.785) and glyphs; the size test keeps a square marker
+    (at most MARKER_BOX on a side) from being mistaken for a bar.
+    """
+    if props["area"] < BAR_MIN_AREA or props["fill"] < BAR_FILL:
+        return False
+    width, height = props["w"], props["h"]
+    if min(width, height) < BAR_MIN_SIDE:
+        return False
+    return max(width, height) > MARKER_BOX or props["area"] > 400.0
+
+
+def _mode_value(values: list[float]) -> tuple[float | None, int]:
+    """The most common rounded coordinate (bars share a common baseline edge)."""
+    if not values:
+        return None, 0
+    counts: dict[int, int] = {}
+    for value in values:
+        key = int(round(value))
+        counts[key] = counts.get(key, 0) + 1
+    key, count = max(counts.items(), key=lambda item: item[1])
+    return float(key), count
+
+
+def _bar_rects_from_component(
+    labels: np.ndarray,
+    item: dict[str, float],
+) -> list[tuple[float, float, float, float]]:
+    """Split one solid component into bar rectangles; empty when it is not a bar/skyline.
+
+    A single separated bar is one full rectangular component. A histogram's adjacent bins often
+    merge into one same-colour component, so the component's columns are segmented into runs of
+    equal top edge (the skyline) sharing a flat bottom edge. Circles and glyphs fail the
+    full-column / flat-bottom tests; axis-aligned rules fail the minimum side or baseline tests.
+    """
+    left = int(item["left"])
+    top = int(item["top"])
+    right = int(item["right"])
+    bottom = int(item["bottom"])
+    window = labels[top:bottom, left:right]
+    values, counts = np.unique(window[window > 0], return_counts=True)
+    if values.size == 0:
+        return []
+    component = int(values[int(np.argmax(counts))])
+    piece = window == component
+    columns = np.flatnonzero(piece.any(axis=0))
+    if columns.size == 0:
+        return []
+    tops: list[int] = []
+    bottoms: list[int] = []
+    fullness: list[float] = []
+    for col in columns:
+        rows = np.flatnonzero(piece[:, col])
+        col_top, col_bottom = int(rows[0]), int(rows[-1])
+        tops.append(col_top)
+        bottoms.append(col_bottom)
+        fullness.append(len(rows) / float(col_bottom - col_top + 1))
+    if float(np.median(fullness)) < 0.9:
+        return []
+    if max(bottoms) - min(bottoms) > 3:
+        return []
+
+    runs: list[tuple[int, int, int, int]] = []
+    start_col = int(columns[0])
+    previous_col = int(columns[0])
+    run_tops = [tops[0]]
+    run_bottoms = [bottoms[0]]
+
+    def flush(end_col: int) -> None:
+        run_top = int(round(float(np.median(run_tops))))
+        run_bottom = int(round(float(np.median(run_bottoms))))
+        run_left = left + start_col
+        run_right = left + end_col + 1
+        run_box = (
+            float(run_left),
+            float(top + run_top),
+            float(run_right),
+            float(top + run_bottom + 1),
+        )
+        run_width = run_right - run_left
+        run_height = run_box[3] - run_box[1]
+        if (
+            min(run_width, run_height) >= BAR_MIN_SIDE
+            and run_height * run_width >= BAR_MIN_AREA
+            and (max(run_width, run_height) > MARKER_BOX or run_width * run_height > 400.0)
+        ):
+            runs.append((run_left, top + run_top, run_right, top + run_bottom + 1))
+
+    for index in range(1, len(columns)):
+        col = int(columns[index])
+        col_top = tops[index]
+        if col != previous_col + 1 or abs(col_top - run_tops[-1]) > 2:
+            flush(previous_col)
+            start_col = col
+            run_tops = [col_top]
+            run_bottoms = [bottoms[index]]
+        else:
+            run_tops.append(col_top)
+            run_bottoms.append(bottoms[index])
+        previous_col = col
+    flush(previous_col)
+    return [(float(a), float(b), float(c), float(d)) for a, b, c, d in runs]
 
 
 def _principal(
@@ -267,15 +393,20 @@ def _rule_components(
 
 
 def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 10) -> MarkAnalysis:
-    """Recover every series, the straight fits, and the counts of what was thrown away.
+    """Recover every series, bar group, straight fit and rejection count.
 
     Two passes. The first finds the drawn rules — a fit line, a leader line, a stray segment —
     because a rule that crosses a mark CUTS it in two: the rule's ink replaces the mark's. The
     second clusters the marks again with those cuts bridged, which is what stops a crossed dot
     from becoming two half-dots or none at all.
+
+    Filled rectangles too large for a marker are kept as bar candidates when they share a
+    baseline edge (the zero line of a bar chart or histogram); otherwise they remain rejected
+    shapes. Point marks and bars are reported separately so the pipeline can pick the chart type.
     """
     rejected: dict[str, int] = {"outside": 0, "shape": 0, "text": 0}
     series: list[SeriesCandidate] = []
+    bars: list[BarCandidate] = []
     fits: list[FittedLine] = []
     notes: list[str] = []
     diagonal = float(np.hypot(rect.width, rect.height))
@@ -298,9 +429,17 @@ def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 10) -> Ma
                 )
 
     bridge = ndimage.binary_dilation(furniture, iterations=2)
+    pending: list[
+        tuple[
+            str,
+            np.ndarray,
+            list[tuple[float, float]],
+            list[tuple[float, float, float, float]],
+        ]
+    ] = []
 
     for cluster in clusters:
-        if len(series) >= max_series:
+        if len(pending) >= max_series:
             notes.append(f"stopped after {max_series} colour clusters; a chart with more is rare")
             break
         cluster_props = blob_properties(cluster.mask, cluster.labels)
@@ -321,15 +460,44 @@ def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 10) -> Ma
         rejected["outside"] += len(props) - len(inside)
 
         markers: list[tuple[float, float]] = []
+        rects: list[tuple[float, float, float, float]] = []
         for item in inside:
-            if _is_marker(item, max_area):
+            bar_rects = _bar_rects_from_component(labels, item)
+            inside_rects = [
+                box
+                for box in bar_rects
+                if rect.contains((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0, 2.0)
+            ]
+            if inside_rects:
+                rects.extend(inside_rects)
+            elif _is_marker(item, max_area):
                 markers.append((item["x"], item["y"]))
             else:
                 rejected["shape"] += 1
+        pending.append((cluster.hex_colour, mask, markers, rects))
 
+    # A bar chart's bars all grow from one baseline (the zero line): the edge closest to that
+    # line is the base, the far edge is the reading. Choose the most common bottom or top edge
+    # across every bar-shaped blob; rectangles that do not touch it are not bars.
+    all_rects = [rect for _colour, _mask, _markers, rects in pending for rect in rects]
+    bottom_base, bottom_count = _mode_value([rect[3] for rect in all_rects])
+    top_base, top_count = _mode_value([rect[1] for rect in all_rects])
+    baseline = bottom_base if bottom_count >= top_count else top_base
+    tolerance = max(BAR_BASELINE_TOLERANCE, 0.012 * max(rect.width, rect.height))
+
+    def on_baseline(rect: tuple[float, float, float, float]) -> bool:
+        return baseline is not None and (
+            abs(rect[3] - baseline) <= tolerance or abs(rect[1] - baseline) <= tolerance
+        )
+
+    for colour, mask, markers, rects in pending:
+        kept = sorted(rect for rect in rects if on_baseline(rect))
+        if kept:
+            bars.append(BarCandidate(colour=colour, rects=kept))
+            continue
         if not markers:
             continue
-        candidate = SeriesCandidate(colour=cluster.hex_colour, mask=mask)
+        candidate = SeriesCandidate(colour=colour, mask=mask)
         candidate.points = _dedupe(markers)
         if len(candidate.points) > TRACE_THRESHOLD:
             traced = trace_series(mask, rect)
@@ -340,4 +508,5 @@ def analyse_marks(raster: Raster, rect: PlotRect, *, max_series: int = 10) -> Ma
         series.append(candidate)
 
     series.sort(key=lambda item: item.count, reverse=True)
-    return MarkAnalysis(series=series, fits=fits, rejected=rejected, notes=notes)
+    bars.sort(key=lambda item: item.count, reverse=True)
+    return MarkAnalysis(series=series, fits=fits, rejected=rejected, notes=notes, bars=bars)
