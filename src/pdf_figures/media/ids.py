@@ -25,7 +25,7 @@ CAPTION_ID_RE = re.compile(
     # backtrack to "1" and turned both FIGURE 1.5 and FIGURE 1.6 into "fig-1".
     # A space-separated caption must continue with a capital/digit/bracket, so
     # a sentence mention ("Table 2 summarizes our results.") is not a caption.
-    r"(?=[.:)\]\-\u2013\u2014]|$|\s+[A-Z0-9(\[\u201c\"])",
+    r"(?=[.:)\]\-\u2013\u2014]|$|\s+[A-Z0-9(\[\u201c\"\-\u2013\u2014])",
     re.IGNORECASE,
 )
 
