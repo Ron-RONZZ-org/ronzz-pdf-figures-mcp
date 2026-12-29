@@ -37,6 +37,14 @@ jobs:
           platforms: linux/arm64
           push: false
           tags: pdf-figures:ci
+      - name: Build arm64 media service image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.media
+          platforms: linux/arm64
+          push: false
+          tags: pdf-media:ci
 
   publish:
     needs: [test, image]
@@ -71,6 +79,24 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # The standalone media service image (same package, media-* tags).
+      - name: Media image metadata
+        id: meta-media
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/ron-ronzz-org/ronzz-pdf-figures-mcp
+          flavor: prefix=media-
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=raw,value=latest
+      - name: Push arm64 media image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.media
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.meta-media.outputs.tags }}
 
   # Deploy the image published above to ronzz-linux-server-2.
   #

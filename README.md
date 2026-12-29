@@ -24,6 +24,98 @@ The wiki writer mounts `/figures` read-only and lists it in `uploadDirs`, so the
 | `extract_pdf_table(filepath, index, dataset?, pdf_file?, pages?, ocr?, ocr_langs?)` | Parses the table at `index` into the shared curated-dataset manifest envelope (`{ manifest, validation_report, manifest_path }`) and returns a 1024-px preview. The envelope is handed to `embeddable-dataset-upsert` unchanged. |
 | `digitize_chart(filepath, hints?, mode="auto")` | Recovers a scatter, line, bar or histogram chart from a PNG/JPEG (or a PDF page) and returns the `chart-ir/1` object plus a review overlay PNG, the IR file path and a report (per-stage status, calibration RMS, rejected blobs, unresolved items). `hints` corrects a stage without re-detecting. |
 
+## Media service
+
+The detection and rendering core is also served over HTTP by a standalone
+process (`python -m pdf_figures.media.service`, image `Dockerfile.media`), so
+callers that are not MCP clients — the Libre Science wiki conversion worker on
+the host — get the same caption-anchored detector without embedding PyMuPDF.
+The MCP tools above are unchanged; both sides use the same core modules
+(`pdf_figures.detect`, `inventory`, `render`, `media/*`).
+
+| Endpoint | Request | Response |
+|---|---|---|
+| `GET /healthz` | — | `{"status":"ok","version":"…","ocr_available":true}` |
+| `POST /v1/outline` | PDF bytes (`Content-Type: application/pdf`) | `[{"level":1,"title":"…","page":3}, …]` from `get_toc(simple=True)`; `page` is `null` for an entry without a destination |
+| `POST /v1/detect?pages=1-5&ocr=auto` | PDF bytes | `{"pages":N,"items":[{"id","kind","page","bbox","caption","caption_found","embedded_raster"}],"scanned_pages":[…],"notes":[…]}` |
+| `POST /v1/render` | JSON `{"pdf":"<base64>","page":1,"bbox":[x0,y0,x1,y1],"dpi":300}` (`bbox` optional = whole page, `dpi` optional) | PNG bytes; dimensions in `X-Pdf-Media-Width/Height/Dpi/Bytes` |
+| `POST /v1/extract?pages=1-5&ocr=auto&max_items=50` | PDF bytes | `{"pages":N,"items":[{…detect item…,"png":"<base64>","width","height","dpi","bytes"}],"next_page":N\|null,"max_items":M,"scanned_pages":[…],"notes":[…]}` |
+
+- **Ids** come from the caption number: `Figure 3.2:` → `fig-3-2`, `Table 2.1:` →
+  `tab-2-1` (lower-case, dash-joined; `Scheme`/`Chart`/`Diagram`/`Plate` count as
+  figures). An uncaptioned candidate has `"id": null` and `"caption_found": false`
+  — the caller assigns `fig-p<page>-<ordinal>`. Ids are not deduplicated here:
+  two captions with the same number yield the same id, so the caller decides
+  (the wiki suffixes them).
+- **DPI and size**: default **300 DPI**, maximum 300 (lower requests are honoured
+  down to 36). Output width is capped at **2480 px** (A4 at 300 DPI); a wider
+  render is downscaled and the effective DPI reported.
+- **Pagination** (`/v1/extract`): the batch stops on a page boundary and returns
+  `next_page` — the first page not rendered — so resuming with `?pages=<next_page>-`
+  never repeats a candidate. `max_items` may be lowered per call, never raised
+  above `PDF_MEDIA_MAX_ITEMS`. A single page holding more candidates than
+  `max_items` is cut at the limit and a note points at `/v1/detect` +
+  `/v1/render` for the remainder.
+- **Errors** are JSON `{"error":"<code>","message":"…"}`: 400 bad request/field,
+  401 missing or wrong bearer token, 403 `Host` not allowlisted, 404 no such
+  endpoint, 405 wrong method, 408 body read timeout, 413 body too large, 415
+  wrong `Content-Type`, 422 not a readable PDF, 500 internal (logged with a
+  traceback; nothing internal is returned).
+- **Body cap**: `PDF_MEDIA_MAX_BODY_BYTES` (64 MiB default) applies to the HTTP
+  body; a base64 PDF on `/v1/render` is 4/3 the size of the file, so use the
+  raw-bytes endpoints for large papers.
+- **Concurrency**: PyMuPDF work is serialised inside the process (one job at a
+  time, like the MCP image's 1 g memory limit); requests queue behind it, so
+  give clients a generous timeout (120 s default on the server side for body
+  reads).
+
+### Configuration
+
+| Env | Default | Meaning |
+|---|---|---|
+| `PDF_MEDIA_HOST` | `127.0.0.1` | bind address (`0.0.0.0` in the image) |
+| `PDF_MEDIA_PORT` | `8091` | bind port |
+| `PDF_MEDIA_TOKEN` | unset | when set, every endpoint except `/healthz` requires `Authorization: Bearer <token>`; never logged |
+| `PDF_MEDIA_ALLOWED_HOSTS` | `localhost,127.0.0.1` | comma-separated `Host`-header names accepted (port stripped); other hosts get 403 |
+| `PDF_MEDIA_MAX_BODY_BYTES` | `67108864` | request body cap (bytes) |
+| `PDF_MEDIA_REQUEST_TIMEOUT` | `120` | socket timeout for reading a request body (seconds) |
+| `PDF_MEDIA_MAX_ITEMS` | `50` | default and ceiling for `/v1/extract` `max_items` |
+| `PDF_MEDIA_OCR_LANGS` | `eng` | Tesseract languages for `ocr=auto` on scanned pages (`eng+fra+epo`) |
+
+### Run
+
+```bash
+uv run python -m pdf_figures.media.service         # loopback :8091
+curl -s http://127.0.0.1:8091/healthz
+curl -s --data-binary @paper.pdf -H 'Content-Type: application/pdf' \
+  'http://127.0.0.1:8091/v1/detect?pages=1-5'
+curl -s --data-binary @paper.pdf -H 'Content-Type: application/pdf' \
+  'http://127.0.0.1:8091/v1/extract?max_items=10'
+```
+
+Container: `docker build -f Dockerfile.media -t pdf-media .` and run it on the
+host loopback, reachable also from the internal docker network:
+
+```yaml
+pdf-media:
+  image: ghcr.io/ron-ronzz-org/ronzz-pdf-figures-mcp:media-latest   # or :media-sha-<short>
+  restart: unless-stopped
+  ports:
+    - "127.0.0.1:8091:8091"          # host-local callers (the wiki conversion worker)
+  environment:
+    PDF_MEDIA_HOST: 0.0.0.0
+    PDF_MEDIA_ALLOWED_HOSTS: pdf-media,localhost,127.0.0.1   # add the service name callers use
+    # PDF_MEDIA_TOKEN is supplied by the host compose env/.env from the secret
+    # file (server: ~/.local/share/opencode/.secrets/pdf-media-token) — never
+    # committed and never logged by the service.
+  networks: [openwebui_default]
+```
+
+`PDF_MEDIA_ALLOWED_HOSTS` must list every name a caller uses to reach the
+service (`127.0.0.1` from the host, the compose service name or container name
+from other containers) — a request carrying any other `Host` is refused with
+403. Health check: `GET /healthz` on the loopback port.
+
 ## Chart IR contract
 
 `digitize_chart` emits `chart-ir/1`, the wire format the **svg-mcp** renderer
