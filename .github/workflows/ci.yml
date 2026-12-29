@@ -85,10 +85,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/ron-ronzz-org/ronzz-pdf-figures-mcp
-          flavor: prefix=media-
+          # Explicit media- prefixes on the tag patterns: the `flavor: prefix=`
+          # option left the tags unprefixed and overwrote the MCP image tags.
           tags: |
-            type=sha,prefix=sha-,format=short
-            type=raw,value=latest
+            type=sha,prefix=media-sha-,format=short
+            type=raw,value=media-latest
       - name: Push arm64 media image
         uses: docker/build-push-action@v6
         with:
