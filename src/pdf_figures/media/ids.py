@@ -18,15 +18,16 @@ log = logging.getLogger(__name__)
 # Superset of detect.CAPTION_RE: the number may carry further dotted or dashed
 # parts ("3.2", "S3.2", "2-1"), which the detector's single-token group drops.
 CAPTION_ID_RE = re.compile(
-    r"^\s*(?P<kind>figure|fig\.?|table|scheme|chart|diagram|plate)\s*"
+    r"^\s*(?P<kind>(?i:figure|fig\.?|table|scheme|chart|diagram|plate))\s*"
     r"(?P<number>[A-Za-z]?\d+(?:\s*[.\-\u2013\u2014]\s*\d+)*|[IVXLC]+)"
     # A boundary, not a required separator: "FIGURE 1.5 Caption" (space after
     # the number) must keep the decimal part; a required [.:)] let the number
     # backtrack to "1" and turned both FIGURE 1.5 and FIGURE 1.6 into "fig-1".
     # A space-separated caption must continue with a capital/digit/bracket, so
     # a sentence mention ("Table 2 summarizes our results.") is not a caption.
+    # Case-sensitive (no re.IGNORECASE): the [A-Z] after the space must really
+    # be upper-case, so "Table 2 summarizes" is not a caption.
     r"(?=[.:)\]\-\u2013\u2014]|$|\s+[A-Z0-9(\[\u201c\"\-\u2013\u2014])",
-    re.IGNORECASE,
 )
 
 # Only tables get their own prefix; schemes, charts, diagrams and plates are
