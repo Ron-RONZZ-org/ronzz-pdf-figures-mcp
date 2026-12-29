@@ -19,8 +19,11 @@ log = logging.getLogger(__name__)
 # parts ("3.2", "S3.2", "2-1"), which the detector's single-token group drops.
 CAPTION_ID_RE = re.compile(
     r"^\s*(?P<kind>figure|fig\.?|table|scheme|chart|diagram|plate)\s*"
-    r"(?P<number>[A-Za-z]?\d+(?:\s*[.\-\u2013\u2014]\s*\d+)*|[IVXLC]+)\s*"
-    r"[.:)\]\-\u2013\u2014]",
+    r"(?P<number>[A-Za-z]?\d+(?:\s*[.\-\u2013\u2014]\s*\d+)*|[IVXLC]+)"
+    # A boundary, not a separator: "FIGURE 1.5 Caption" (space after the number)
+    # must keep the decimal part; a required [.:)] let the number backtrack to
+    # "1" and turned both FIGURE 1.5 and FIGURE 1.6 into "fig-1".
+    r"(?=[\s.:)\]\-\u2013\u2014]|$)",
     re.IGNORECASE,
 )
 
