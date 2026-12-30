@@ -92,8 +92,6 @@ class Settings:
                 source, "PDF_MEDIA_MAX_ITEMS", DEFAULT_MAX_ITEMS, minimum=1, maximum=500
             ),
             ocr_langs=ocr_langs,
-            ocr_dpi=_integer(
-                source, "PDF_MEDIA_OCR_DPI", DEFAULT_OCR_DPI, minimum=72, maximum=600
-            ),
+            ocr_dpi=_integer(source, "PDF_MEDIA_OCR_DPI", DEFAULT_OCR_DPI, minimum=72, maximum=600),
             ocr_cache_dir=(source.get("PDF_MEDIA_OCR_CACHE_DIR") or DEFAULT_OCR_CACHE_DIR).strip(),
         )

@@ -75,14 +75,11 @@ def write_blocks(
     """Atomically write OCR blocks; failures are logged and ignored."""
     path = cache_path(cache_dir, key, page, langs, dpi)
     payload = [
-        {"bbox": block.bbox.to_list(), "text": block.text, "size": block.size}
-        for block in blocks
+        {"bbox": block.bbox.to_list(), "text": block.text, "size": block.size} for block in blocks
     ]
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temp_name = tempfile.mkstemp(
-            prefix=".ocr-", suffix=".json", dir=str(path.parent)
-        )
+        fd, temp_name = tempfile.mkstemp(prefix=".ocr-", suffix=".json", dir=str(path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump(payload, handle, ensure_ascii=False)
