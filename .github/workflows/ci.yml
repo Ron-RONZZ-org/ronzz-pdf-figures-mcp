@@ -1,36 +1,97 @@
 name: ci
 
+# Tests and Dockerfile validation gate pull requests; main pushes only
+# publish and deploy the image (no post-merge test rerun).
 on:
   push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'LICENSE'
+      - 'docs/**'
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Required check: always report; docs-only PRs no-op quickly.
+      - name: Detect code changes
+        id: changes
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+            | grep -qvE '\.md$|^LICENSE|^docs/'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: astral-sh/setup-uv@v5
+        if: steps.changes.outputs.code == 'true'
       - name: Install Tesseract languages
+        if: steps.changes.outputs.code == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             tesseract-ocr tesseract-ocr-eng tesseract-ocr-fra tesseract-ocr-epo
       - name: Sync
+        if: steps.changes.outputs.code == 'true'
         run: uv sync --extra dev
       - name: Lint
+        if: steps.changes.outputs.code == 'true'
         run: uv run ruff check .
       - name: Format check
+        if: steps.changes.outputs.code == 'true'
         run: uv run ruff format --check .
       - name: Tests
+        if: steps.changes.outputs.code == 'true'
         run: uv run pytest
 
   image:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+        with:
+          fetch-depth: 0
+
+      - name: Detect code changes
+        id: changes
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin "${{ github.base_ref }}"
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" \
+            | grep -qvE '\.md$|^LICENSE|^docs/'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.changes.outputs.code == 'true'
+        uses: docker/setup-qemu-action@v3
+      - if: steps.changes.outputs.code == 'true'
+        uses: docker/setup-buildx-action@v3
       - name: Build arm64 image
+        if: steps.changes.outputs.code == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -38,6 +99,7 @@ jobs:
           push: false
           tags: pdf-figures:ci
       - name: Build arm64 media service image
+        if: steps.changes.outputs.code == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -47,7 +109,6 @@ jobs:
           tags: pdf-media:ci
 
   publish:
-    needs: [test, image]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
