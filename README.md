@@ -81,6 +81,8 @@ The MCP tools above are unchanged; both sides use the same core modules
 | `PDF_MEDIA_REQUEST_TIMEOUT` | `120` | socket timeout for reading a request body (seconds) |
 | `PDF_MEDIA_MAX_ITEMS` | `50` | default and ceiling for `/v1/extract` `max_items` |
 | `PDF_MEDIA_OCR_LANGS` | `eng` | Tesseract languages for `ocr=auto` on scanned pages (`eng+fra+epo`) |
+| `PDF_MEDIA_OCR_DPI` | `200` | Tesseract DPI for scanned-page detection (`72`..`600`); rendered crops stay at 300 DPI |
+| `PDF_MEDIA_OCR_CACHE_DIR` | unset | optional directory caching OCR text blocks per (PDF digest, page, langs, dpi) so a re-run resumes past already-OCR'd pages |
 
 ### Run
 

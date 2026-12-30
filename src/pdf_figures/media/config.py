@@ -21,6 +21,8 @@ DEFAULT_MAX_BODY_BYTES = 64 * 1024 * 1024
 DEFAULT_REQUEST_TIMEOUT = 120.0
 DEFAULT_MAX_ITEMS = 50
 DEFAULT_OCR_LANGS = "eng"
+DEFAULT_OCR_DPI = 200
+DEFAULT_OCR_CACHE_DIR = ""
 
 
 def _integer(env: Mapping[str, str], name: str, default: int, *, minimum: int, maximum: int) -> int:
@@ -59,6 +61,8 @@ class Settings:
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT
     max_items: int = DEFAULT_MAX_ITEMS
     ocr_langs: str = DEFAULT_OCR_LANGS
+    ocr_dpi: int = DEFAULT_OCR_DPI
+    ocr_cache_dir: str = DEFAULT_OCR_CACHE_DIR
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -88,4 +92,8 @@ class Settings:
                 source, "PDF_MEDIA_MAX_ITEMS", DEFAULT_MAX_ITEMS, minimum=1, maximum=500
             ),
             ocr_langs=ocr_langs,
+            ocr_dpi=_integer(
+                source, "PDF_MEDIA_OCR_DPI", DEFAULT_OCR_DPI, minimum=72, maximum=600
+            ),
+            ocr_cache_dir=(source.get("PDF_MEDIA_OCR_CACHE_DIR") or DEFAULT_OCR_CACHE_DIR).strip(),
         )

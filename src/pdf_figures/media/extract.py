@@ -26,6 +26,9 @@ def extract_document(
     ocr: str,
     ocr_langs: str,
     max_items: int,
+    ocr_dpi: int = 300,
+    ocr_cache_dir: str = "",
+    ocr_cache_key: str = "",
 ) -> tuple[list[dict], int | None, list[int], list[str]]:
     """Render candidates page by page up to ``max_items``.
 

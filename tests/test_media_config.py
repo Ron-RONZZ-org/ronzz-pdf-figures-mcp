@@ -17,6 +17,8 @@ def test_defaults() -> None:
     assert settings.max_body_bytes == 64 * 1024 * 1024
     assert settings.max_items == 50
     assert settings.ocr_langs == "eng"
+    assert settings.ocr_dpi == 200
+    assert settings.ocr_cache_dir == ""
 
 
 def test_env_overrides() -> None:
@@ -29,6 +31,8 @@ def test_env_overrides() -> None:
             "PDF_MEDIA_MAX_ITEMS": "10",
             "PDF_MEDIA_REQUEST_TIMEOUT": "45",
             "PDF_MEDIA_OCR_LANGS": "eng+fra",
+            "PDF_MEDIA_OCR_DPI": "150",
+            "PDF_MEDIA_OCR_CACHE_DIR": "/tmp/ocr-cache",
         }
     )
     assert settings.host == "0.0.0.0"
@@ -38,6 +42,8 @@ def test_env_overrides() -> None:
     assert settings.max_items == 10
     assert settings.request_timeout == 45.0
     assert settings.ocr_langs == "eng+fra"
+    assert settings.ocr_dpi == 150
+    assert settings.ocr_cache_dir == "/tmp/ocr-cache"
 
 
 def test_blank_token_disables_auth() -> None:
@@ -55,6 +61,9 @@ def test_blank_token_disables_auth() -> None:
         {"PDF_MEDIA_REQUEST_TIMEOUT": "-1"},
         {"PDF_MEDIA_ALLOWED_HOSTS": " , "},
         {"PDF_MEDIA_OCR_LANGS": "  "},
+        {"PDF_MEDIA_OCR_DPI": "fast"},
+        {"PDF_MEDIA_OCR_DPI": "50"},
+        {"PDF_MEDIA_OCR_DPI": "900"},
     ],
 )
 def test_invalid_env_is_a_configuration_error(env: dict[str, str]) -> None:

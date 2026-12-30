@@ -8,6 +8,7 @@ import pymupdf
 
 from .detect import (
     FigureCandidate,
+    TextBlock,
     caption_blocks,
     caption_kind,
     detect_page,
@@ -38,6 +39,14 @@ def _scan_candidates(
     textpage: pymupdf.TextPage,
 ) -> list[FigureCandidate]:
     blocks = page_text_blocks(page, textpage=textpage)
+    return _scan_candidates_from_blocks(page, page_number, blocks)
+
+
+def _scan_candidates_from_blocks(
+    page: pymupdf.Page,
+    page_number: int,
+    blocks: list[TextBlock],
+) -> list[FigureCandidate]:
     page_area = page.rect.get_area()
     found: list[FigureCandidate] = []
     for caption in caption_blocks(blocks):
@@ -66,6 +75,9 @@ def build_inventory(
     *,
     ocr: str = "auto",
     ocr_langs: str = "eng",
+    ocr_dpi: int = 300,
+    ocr_cache_dir: str = "",
+    ocr_cache_key: str = "",
 ) -> Inventory:
     """Detect candidates on the requested 1-based pages."""
     candidates: list[FigureCandidate] = []
@@ -88,12 +100,23 @@ def build_inventory(
                 f"page {page_number}: scanned (no text layer); OCR unavailable in this deployment."
             )
             continue
-        try:
-            textpage = ocr_page(page, language=ocr_langs)
-        except OcrUnavailableError as error:
-            notes.append(f"page {page_number}: {error}")
-            continue
-        candidates.extend(_scan_candidates(page, page_number, textpage))
+        blocks: list[TextBlock] | None = None
+        if ocr_cache_dir and ocr_cache_key:
+            from .ocr_cache import read_blocks
+
+            blocks = read_blocks(ocr_cache_dir, ocr_cache_key, page_number, ocr_langs, ocr_dpi)
+        if blocks is None:
+            try:
+                textpage = ocr_page(page, language=ocr_langs, dpi=ocr_dpi)
+            except OcrUnavailableError as error:
+                notes.append(f"page {page_number}: {error}")
+                continue
+            blocks = page_text_blocks(page, textpage=textpage)
+            if ocr_cache_dir and ocr_cache_key:
+                from .ocr_cache import write_blocks
+
+                write_blocks(ocr_cache_dir, ocr_cache_key, page_number, ocr_langs, ocr_dpi, blocks)
+        candidates.extend(_scan_candidates_from_blocks(page, page_number, blocks))
 
     for index, candidate in enumerate(candidates, start=1):
         candidate.index = index

@@ -16,6 +16,7 @@ environment (:class:`pdf_figures.media.config.Settings`).  Logs go to stderr.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import logging
@@ -320,11 +321,18 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
         pages = parse_page_range(query.get("pages"))
         ocr = self._ocr_mode(query.get("ocr"))
         data = self._read_pdf_body()
+        cache_key = hashlib.sha256(data).hexdigest() if self.settings.ocr_cache_dir else ""
         with open_pdf(data) as document:
             total = document.page_count
             with work_slot():
                 inventory = build_inventory(
-                    document, pages, ocr=ocr, ocr_langs=self.settings.ocr_langs
+                    document,
+                    pages,
+                    ocr=ocr,
+                    ocr_langs=self.settings.ocr_langs,
+                    ocr_dpi=self.settings.ocr_dpi,
+                    ocr_cache_dir=self.settings.ocr_cache_dir,
+                    ocr_cache_key=cache_key,
                 )
         return self._send_json(
             {
@@ -371,6 +379,7 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
         ocr = self._ocr_mode(query.get("ocr"))
         max_items = self._max_items(query.get("max_items"))
         data = self._read_pdf_body()
+        cache_key = hashlib.sha256(data).hexdigest() if self.settings.ocr_cache_dir else ""
         with open_pdf(data) as document:
             total = document.page_count
             requested = pages if pages is not None else list(range(1, total + 1))
@@ -382,6 +391,9 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
                 ocr=ocr,
                 ocr_langs=self.settings.ocr_langs,
                 max_items=max_items,
+                ocr_dpi=self.settings.ocr_dpi,
+                ocr_cache_dir=self.settings.ocr_cache_dir,
+                ocr_cache_key=cache_key,
             )
         return self._send_json(
             {
