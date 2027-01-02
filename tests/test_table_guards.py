@@ -1,43 +1,8 @@
 from __future__ import annotations
 
-from types import SimpleNamespace
-
-import pymupdf
-
 from pdf_figures.detect import BBox
 from pdf_figures.manifest import build_report, table_checks
-from pdf_figures.table import _box_inside, _header_row_count, _select_finder_table
-
-
-def _fake_table(bbox, *, rows=3, cols=2, names=("A", "B")):
-    return SimpleNamespace(
-        bbox=bbox,
-        col_count=cols,
-        row_count=rows,
-        rows=[None] * rows,
-        header=SimpleNamespace(names=list(names)),
-    )
-
-
-def test_select_finder_table_rejects_tables_outside_the_clip() -> None:
-    clip = pymupdf.Rect(255.6, 164.19, 416.26, 219.47)
-    inside = _fake_table((255.60, 164.19, 416.26, 219.47))
-    outside = _fake_table((241.68, 559.95, 436.04, 614.81))
-    assert _select_finder_table([inside, outside], clip) is inside
-    assert _select_finder_table([outside], clip) is None
-
-
-def test_select_finder_table_picks_the_largest_contained_table() -> None:
-    clip = pymupdf.Rect(0, 0, 400, 300)
-    small = _fake_table((10, 10, 100, 40), rows=2, cols=2)
-    large = _fake_table((10, 100, 200, 200), rows=4, cols=3)
-    assert _select_finder_table([small, large], clip) is large
-
-
-def test_header_row_count_requires_a_non_blank_header_name() -> None:
-    assert _header_row_count(_fake_table((0, 0, 10, 10), names=("", ""))) == 0
-    assert _header_row_count(_fake_table((0, 0, 10, 10), names=("Verb", ""))) == 1
-    assert _header_row_count(_fake_table((0, 0, 10, 10), rows=1, names=("Verb",))) == 0
+from pdf_figures.table import _box_inside
 
 
 def test_box_inside_tolerates_one_point() -> None:

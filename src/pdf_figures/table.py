@@ -1,9 +1,10 @@
 """Turn a detected table candidate into a curated-dataset manifest table.
 
-Uses PyMuPDF's table finder for the text layer (`page.find_tables(clip=…)`)
-and extracts each cell's text with `page.get_text("text", clip=cell_rect)` so
-spacing is preserved. Footnotes are marker-bearing cells paired with note
-lines below the table; the shape is the shared contract in ``manifest.py``.
+Builds a geometry-only word grid (``grid.py``) from the text layer or from the
+OCR text page, so rows, columns and multi-row header bands do not depend on
+PyMuPDF's table finder or its layout model. Footnotes are marker-bearing cells
+paired with note lines below the table; the shape is the shared contract in
+``manifest.py``.
 
 This is the extractor half of the contract: the output is handed to
 ``embeddable-dataset-upsert`` unchanged.
@@ -12,13 +13,13 @@ This is the extractor half of the contract: the output is handed to
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
 import pymupdf
 
 from .detect import BBox, FigureCandidate
+from .grid import TableGrid, build_grid
 from .manifest import (
     TOOL_VERSION,
     apply_typed_value,
@@ -51,10 +52,10 @@ def extract_table(
     """Returns ``(table_manifest, validation_report)``."""
     clip = pymupdf.Rect(candidate.bbox.x0, candidate.bbox.y0, candidate.bbox.x1, candidate.bbox.y1)
     textpage = None
-    table_data = None if method == "ocr" else _text_layer_table(page, clip)
+    grid = None if method == "ocr" else _text_layer_table(page, clip)
     method_used = "ocr" if candidate.scanned else "text-layer"
     confidence = 0.9
-    if table_data is None:
+    if grid is None:
         if method == "text-layer":
             raise TableExtractionError(
                 "no table was found in the PDF text layer; retry with method='auto' or 'ocr'"
@@ -67,10 +68,15 @@ def extract_table(
             textpage = page.get_textpage_ocr(language=ocr_langs, dpi=300)
         except Exception as error:  # noqa: BLE001 - surfaced as a TableExtractionError
             raise TableExtractionError(f"OCR is unavailable: {error}") from error
-        table_data = _cluster_words(page.get_text("words", clip=clip, textpage=textpage))
+        grid = build_grid(page.get_text("words", clip=clip, textpage=textpage))
+        if grid is None or not grid.data:
+            raise TableExtractionError("OCR found no table rows")
         method_used = "ocr"
         confidence = 0.6
-    header, data, cell_rects, table_bbox = table_data
+    header = grid.header_labels
+    data = grid.data
+    cell_rects = grid.cell_rects
+    table_bbox = grid.bbox
     if not data:
         raise TableExtractionError("the table has no data rows")
     checks: list[dict[str, Any]] = []
@@ -85,6 +91,15 @@ def extract_table(
                     f"table bbox {box.to_list()} lies outside the candidate bbox "
                     f"{candidate.bbox.to_list()}"
                 ),
+            }
+        )
+    for diagnostic in grid.diagnostics:
+        checks.append(
+            {
+                "code": diagnostic.code,
+                "severity": diagnostic.severity,
+                "path": "tables[0]",
+                "message": diagnostic.message,
             }
         )
 
@@ -198,36 +213,6 @@ def extract_table(
 _CLIP_TOLERANCE = 1.0
 
 
-def _select_finder_table(found, clip: pymupdf.Rect):
-    """Largest finder table fully inside the candidate clip.
-
-    PyMuPDF 2.x can return tables outside the ``clip`` passed to
-    ``find_tables``; accepting one attributes another table's content to this
-    candidate.
-    """
-    contained = []
-    for table in found:
-        box = pymupdf.Rect(table.bbox)
-        if (
-            box.x0 >= clip.x0 - _CLIP_TOLERANCE
-            and box.y0 >= clip.y0 - _CLIP_TOLERANCE
-            and box.x1 <= clip.x1 + _CLIP_TOLERANCE
-            and box.y1 <= clip.y1 + _CLIP_TOLERANCE
-        ):
-            contained.append(table)
-    if not contained:
-        return None
-    return max(contained, key=lambda item: len(item.rows) * max(1, item.col_count))
-
-
-def _header_row_count(table: Any) -> int:
-    """One header row only when the finder returned real header names."""
-    names = [str(name or "") for name in (table.header.names or [])]
-    if not any(name.strip() for name in names):
-        return 0
-    return 1 if table.row_count > 1 else 0
-
-
 def _box_inside(inner: BBox, outer: BBox) -> bool:
     return (
         inner.x0 >= outer.x0 - _CLIP_TOLERANCE
@@ -237,90 +222,21 @@ def _box_inside(inner: BBox, outer: BBox) -> bool:
     )
 
 
-def _text_layer_table(page: pymupdf.Page, clip: pymupdf.Rect):
-    found = page.find_tables(clip=clip).tables
-    table = _select_finder_table(found, clip)
-    if table is None:
+def _text_layer_table(page: pymupdf.Page, clip: pymupdf.Rect) -> TableGrid | None:
+    grid = build_grid(page.get_text("words", clip=clip))
+    if grid is None or grid.column_count == 0:
         return None
-    header_rows = _header_row_count(table)
-    data_rows = table.rows[header_rows:]
-    if not data_rows:
-        return None
-    raw_header = _cell_texts(page, table.rows[header_rows - 1]) if header_rows else []
-    header = [
-        (raw_header[i] if i < len(raw_header) else "").strip() or f"column {i + 1}"
-        for i in range(table.col_count)
-    ]
-    data = [[_cell_text(page, row.cells[i]) for i in range(table.col_count)] for row in data_rows]
-    rects = [[_rect(row.cells[i]) for i in range(table.col_count)] for row in data_rows]
-    return header, data, rects, list(table.bbox)
+    return grid
 
 
 def _cluster_words(words):
-    items = [word for word in words if str(word[4]).strip()]
-    if not items:
+    """OCR adapter over the shared word grid (kept for callers/tests)."""
+    grid = build_grid(words)
+    if grid is None:
         raise TableExtractionError("OCR found no text in the table region")
-    items.sort(key=lambda word: (word[1], word[0]))
-    rows: list[list] = []
-    current: list = []
-    row_y: float | None = None
-    for word in items:
-        y0 = float(word[1])
-        height = float(word[3]) - y0
-        if current and row_y is not None and y0 > row_y + max(3.0, height * 0.6):
-            rows.append(current)
-            current = []
-        if not current:
-            row_y = y0
-        current.append(word)
-    if current:
-        rows.append(current)
-    if len(rows) < 2:
+    if grid.row_count < 2 or not grid.data:
         raise TableExtractionError("OCR found no table rows")
-    header_words = rows[0]
-    centers = [(float(word[0]) + float(word[2])) / 2 for word in header_words]
-    header = [str(word[4]) for word in header_words]
-    data = []
-    rects = []
-    for row in rows[1:]:
-        cells = [""] * len(centers)
-        cell_rects: list[list[float] | None] = [None] * len(centers)
-        buckets: list[list] = [[] for _ in centers]
-        for word in row:
-            x = (float(word[0]) + float(word[2])) / 2
-            index = min(range(len(centers)), key=lambda i: abs(centers[i] - x))
-            buckets[index].append(word)
-        for index, bucket in enumerate(buckets):
-            if bucket:
-                cells[index] = " ".join(str(word[4]) for word in bucket)
-                cell_rects[index] = _union_rect(bucket)
-        data.append(cells)
-        rects.append(cell_rects)
-    return header, data, rects, _union_rect(items)
-
-
-def _union_rect(words) -> list[float]:
-    return [
-        round(min(float(word[0]) for word in words), 2),
-        round(min(float(word[1]) for word in words), 2),
-        round(max(float(word[2]) for word in words), 2),
-        round(max(float(word[3]) for word in words), 2),
-    ]
-
-
-def _cell_texts(page: pymupdf.Page, row: Any) -> list[str]:
-    return [_cell_text(page, rect) for rect in row.cells]
-
-
-def _cell_text(page: pymupdf.Page, rect: Iterable[float] | None) -> str:
-    if rect is None:
-        return ""
-    text = page.get_text("text", clip=pymupdf.Rect(rect)).strip()
-    return " ".join(text.split())
-
-
-def _rect(rect: Iterable[float] | None) -> list[float] | None:
-    return None if rect is None else [round(float(v), 2) for v in rect]
+    return grid.header_labels, grid.data, grid.cell_rects, grid.bbox
 
 
 def _table_number(caption: str | None, index: int) -> str:

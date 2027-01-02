@@ -21,7 +21,7 @@ The wiki writer mounts `/figures` read-only and lists it in `uploadDirs`, so the
 | `list_pdf_figures(filepath, pages?, ocr="auto", ocr_langs="eng")` | JSON inventory: `index, kind, page, caption, bbox, caption_bbox, embedded_raster, panels, area_pct, scanned` plus `scanned_pages` / `notes`. No images. |
 | `extract_pdf_figure(filepath, index, pages?, dpi=600, include_caption=false, ocr="auto", ocr_langs="eng")` | Text summary (`local_path`, bytes, dimensions, dpi, caption) + a 1024-px PNG preview. The full-resolution PNG is written under `/figures`. |
 | `render_pdf_region(filepath, page, bbox, dpi=600)` | Same summary for an arbitrary page region (uncaptioned or scanned content). |
-| `extract_pdf_table(filepath, index, dataset?, pdf_file?, pages?, ocr?, ocr_langs?)` | Parses the table at `index` into the shared curated-dataset manifest envelope (`{ manifest, validation_report, manifest_path }`) and returns a 1024-px preview. The envelope is handed to `dataset-upsert` unchanged. Tables are located by caption (including heading captions such as `TABLE 1` + all-caps title) or by PyMuPDF's text-layer table finder (uncaptioned tables get `caption=null`). |
+| `extract_pdf_table(filepath, index, dataset?, pdf_file?, pages?, ocr?, ocr_langs?)` | Parses the table at `index` into the shared curated-dataset manifest envelope (`{ manifest, validation_report, manifest_path }`) and returns a 1024-px preview. The envelope is handed to `dataset-upsert` unchanged. Captioned tables (including heading captions such as `TABLE 1` + all-caps title) are reconstructed from a geometry-only word grid (multi-row header bands included, text layer or OCR); uncaptioned tables are emitted only when the finder locates a rule-backed grid (`caption=null`). |
 | `build_dataset_manifest(dataset, tables)` | Assembles the same envelope from table data the caller already has (columns + rows + optional footnotes/provenance; no PDF parsing), writing it under `<output>/manifests/`. `method` defaults to `manual`, `extractor` to `supplied-by-parent`. Use it for upload-only tasks or when the table finder cannot isolate a table. |
 | `digitize_chart(filepath, hints?, mode="auto")` | Recovers a scatter, line, bar or histogram chart from a PNG/JPEG (or a PDF page) and returns the `chart-ir/1` object plus a review overlay PNG, the IR file path and a report (per-stage status, calibration RMS, rejected blobs, unresolved items). `hints` corrects a stage without re-detecting. |
 
@@ -173,12 +173,16 @@ extractor, the MediaWiki MCP `embeddable-dataset-upsert` tool and the wiki's
 }
 ```
 
-`extract_pdf_table` uses `pdf_figures.table` (PyMuPDF `find_tables`, per-cell text,
-footnote pairing) and this builder; it writes the envelope under
-`PDF_FIGURES_OUTPUT_DIR/manifests/`. The Statistician passes the envelope (or
-its path) to `embeddable-dataset-upsert` without reshaping.
-`tests/test_table_contract.py` and `tests/test_manifest_contract.py` validate
-the examples, the parser and the builder against the pinned schemas.
+`extract_pdf_table` uses `pdf_figures.grid` and `pdf_figures.table` (word-box
+rows, whitespace column slots, multi-row header bands, footnote pairing) and
+this builder; it writes the envelope under `PDF_FIGURES_OUTPUT_DIR/manifests/`.
+The Statistician passes the envelope (or its path) to
+`embeddable-dataset-upsert` without reshaping. The advisory report flags
+`header-not-identified`, `column-typed-text`, `cell-multiline`,
+`table-bbox-outside-candidate` and `row-ambiguous` checks.
+`tests/test_table_contract.py`, `tests/test_table_grid.py` and
+`tests/test_manifest_contract.py` validate the examples, the parser and the
+builder against the pinned schemas.
 
 ## Detection
 
@@ -187,7 +191,14 @@ the examples, the parser and the builder against the pinned schemas.
 - Vector paths (`Page.get_drawings()`) and raster images (`Page.get_image_rects()`)
   are clustered; the nearest cluster above or below the caption wins; side-by-side
   panels with one caption are merged.
-- Tables are bounded from the caption to the next vertical gap (> 20 pt) or heading.
+- Captioned tables are located by finding the aligned word-grid band beside the
+  caption (in the caption's page column, skipping caption title lines and body
+  prose); their header band is the leading rows without numeric tokens and
+  multi-row headers are flattened into column labels (e.g.
+  `Verb condition — Smashed`). Implemented in `grid.py` and shared by the text
+  layer and OCR.
+- Uncaptioned tables come from PyMuPDF's table finder only when ruling lines
+  back the box (and never overlap a captioned table); otherwise skipped.
 - Large uncaptioned clusters (≥ 8 % of the page) are listed with `caption: null`.
 - **Scanned pages** (no text layer, one image covering ≥ 80 % of the page) are
   detected, reported in `scanned_pages`, and OCR'd **on request** only:
