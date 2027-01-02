@@ -4,10 +4,10 @@ The detector is pure (no I/O, no MediaWiki): it takes a PyMuPDF page and
 returns :class:`FigureCandidate` records.  Captions are the anchors: a
 caption block is matched by :data:`CAPTION_RE` (or a heading caption such as
 ``TABLE 1`` followed by an all-caps title), then associated with the nearest
-graphic cluster above or below it.  Tables are located by PyMuPDF's table
-finder when it finds one, otherwise bounded by their caption and the next
-vertical gap or heading; tables the finder locates without a matched caption
-are emitted with ``caption=None``.
+graphic cluster above or below it.  Captioned tables are bounded by their
+caption and the geometry-only word grid (``grid.find_table_band``); uncaptioned
+tables are emitted only when PyMuPDF's finder finds a rule-backed grid, with
+``caption=None``.
 
 Scanned pages (no text layer, one full-page image) are detected separately;
 they need Tesseract OCR first (see :mod:`pdf_figures.ocr`).
@@ -21,6 +21,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 import pymupdf
+
+from .grid import find_table_band
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +40,6 @@ CAPTION_HEADING_RE = re.compile(
 CAPTION_TITLE_MAX = 140
 _LETTER_RE = re.compile(r"[A-Za-z]")
 
-# A block this much larger than the body text is a heading.
-HEADING_DELTA = 1.5
-# Vertical gap that ends a table body.
-TABLE_GAP = 20.0
 # Maximum distance between a caption and its graphic.
 ASSOCIATION_WINDOW = 200.0
 # Minimum cluster area as a fraction of the page for an uncaptioned candidate.
@@ -228,30 +226,58 @@ def found_table_rects(page: pymupdf.Page) -> list[BBox]:
     return boxes
 
 
-def _nearest_finder_table(caption: TextBlock, tables: list[BBox], used: set[int]) -> int | None:
-    """The closest unused table box above or below the caption, same column."""
-    best_index: int | None = None
-    best_gap: float | None = None
-    for index, box in enumerate(tables):
-        if index in used:
-            continue
-        if box.x1 < caption.bbox.x0 or box.x0 > caption.bbox.x1:
-            continue
-        if box.intersects(caption.bbox):
-            gap = 0.0
-        else:
-            gap_below = box.y0 - caption.bbox.y1
-            gap_above = caption.bbox.y0 - box.y1
-            if 0 <= gap_below <= ASSOCIATION_WINDOW:
-                gap = gap_below
-            elif 0 <= gap_above <= ASSOCIATION_WINDOW:
-                gap = gap_above
-            else:
-                continue
-        if best_gap is None or gap < best_gap:
-            best_gap = gap
-            best_index = index
-    return best_index
+def has_ruling_lines(page: pymupdf.Page, box: BBox, tolerance: float = 2.0) -> bool:
+    """Whether at least two drawn rule segments lie inside ``box``.
+
+    Uncaptioned tables are accepted only when backed by ruling lines, so the
+    result does not depend on which PyMuPDF version constructs the table grid
+    (the 2.x layout model also returns unruled tables).
+    """
+    rect = pymupdf.Rect(
+        box.x0 - tolerance,
+        box.y0 - tolerance,
+        box.x1 + tolerance,
+        box.y1 + tolerance,
+    )
+    count = 0
+    try:
+        drawings = page.get_drawings()
+    except Exception as error:  # noqa: BLE001 - fall back to no ruling evidence
+        logger.warning("get_drawings failed on page %s: %s", getattr(page, "number", "?"), error)
+        return False
+    for drawing in drawings:
+        for item in drawing.get("items", []):
+            kind = item[0]
+            if kind == "l":
+                first, second = item[1], item[2]
+                dx = abs(first.x - second.x)
+                dy = abs(first.y - second.y)
+                if dx <= 1.0 and dy > 2.0:
+                    if rect.x0 <= first.x <= rect.x1:
+                        overlap = min(max(first.y, second.y), rect.y1) - max(
+                            min(first.y, second.y), rect.y0
+                        )
+                        if overlap > 2.0:
+                            count += 1
+                elif dy <= 1.0 and dx > 2.0 and rect.y0 <= first.y <= rect.y1:
+                    overlap = min(max(first.x, second.x), rect.x1) - max(
+                        min(first.x, second.x), rect.x0
+                    )
+                    if overlap > 2.0:
+                        count += 1
+            elif kind == "re":
+                rule_rect = item[1]
+                if (
+                    rule_rect.x0 < rect.x1
+                    and rule_rect.x1 > rect.x0
+                    and rule_rect.y0 < rect.y1
+                    and rule_rect.y1 > rect.y0
+                    and (rule_rect.width > 2 or rule_rect.height > 2)
+                ):
+                    count += 2
+            if count >= 2:
+                return True
+    return False
 
 
 def image_rects(page: pymupdf.Page) -> list[BBox]:
@@ -383,53 +409,80 @@ def _merge_panels(
     return region
 
 
-def _table_region(
+def _block_is_running_header(block: TextBlock) -> bool:
+    text = block.text.strip()
+    if not text:
+        return True
+    letters = [character for character in text if character.isalpha()]
+    if not letters:
+        return text.replace(" ", "").isdigit()
+    uppercase = sum(1 for character in letters if character.isupper())
+    return uppercase / len(letters) >= 0.8 and len(text) < 120
+
+
+def _caption_column_band(
     caption: TextBlock,
     blocks: list[TextBlock],
-    clusters: list[BBox],
-    body_size: float,
-    page_height: float,
+    side: str,
+    page_rect: BBox,
+) -> tuple[float, float]:
+    """Horizontal band of the page column that contains the caption."""
+    cap = caption.bbox
+    limit = page_rect.height * 0.6
+    ranges = [(cap.x0, cap.x1)]
+    for block in blocks:
+        if block is caption:
+            continue
+        if _block_is_running_header(block):
+            continue
+        box = block.bbox
+        if side == "below":
+            if box.y0 < cap.y1 - 2.0 or box.y0 > cap.y1 + limit:
+                continue
+        else:
+            if box.y1 > cap.y0 + 2.0 or box.y1 < cap.y0 - limit:
+                continue
+        if box.x1 < cap.x0 - 2.0 or box.x0 > cap.x1 + 2.0:
+            continue
+        if box.width > 0.85 * page_rect.width:
+            continue
+        ranges.append((box.x0, box.x1))
+    return (min(value[0] for value in ranges) - 2.0, max(value[1] for value in ranges) + 2.0)
+
+
+def _locate_captioned_table(
+    caption: TextBlock,
+    blocks: list[TextBlock],
+    page_rect: BBox,
+    page_words: list,
 ) -> BBox | None:
-    """Bound a table between its caption and the next gap, heading or figure."""
-    upward = caption.bbox.y0 > page_height / 2
-    candidates = [block for block in blocks if block is not caption]
-
-    if upward:
-        ordered = sorted(
-            (block for block in candidates if block.bbox.y1 <= caption.bbox.y0 + 2),
-            key=lambda block: -block.bbox.y1,
+    caption_bbox = (
+        caption.bbox.x0,
+        caption.bbox.y0,
+        caption.bbox.x1,
+        caption.bbox.y1,
+    )
+    best_region: BBox | None = None
+    best_distance: float | None = None
+    for side in ("below", "above"):
+        column_band = _caption_column_band(caption, blocks, side, page_rect)
+        found = find_table_band(
+            page_words,
+            caption_bbox,
+            column_band,
+            side=side,
+            page_height=page_rect.height,
         )
-        previous_edge = caption.bbox.y0
-    else:
-        ordered = sorted(
-            (block for block in candidates if block.bbox.y0 >= caption.bbox.y1 - 2),
-            key=lambda block: block.bbox.y0,
-        )
-        previous_edge = caption.bbox.y1
-
-    region: BBox | None = None
-    for block in ordered:
-        gap = previous_edge - block.bbox.y1 if upward else block.bbox.y0 - previous_edge
-        is_heading = (
-            body_size > 0 and block.size > body_size + HEADING_DELTA and len(block.text) < 120
-        )
-        if region is not None and (gap > TABLE_GAP or is_heading):
-            break
-        region = block.bbox if region is None else region.union(block.bbox)
-        previous_edge = block.bbox.y0 if upward else block.bbox.y1
-    if region is None:
-        return None
-
-    # Thin rules (table borders) inside the text span.
-    for cluster in clusters:
-        if (
-            cluster.y0 >= region.y0 - 4
-            and cluster.y1 <= region.y1 + 4
-            and cluster.x0 >= region.x0 - 4
-            and cluster.x1 <= region.x1 + 4
-        ):
-            region = region.union(cluster)
-    return region
+        if found is None:
+            continue
+        region = BBox.from_any(found)
+        distance = region.y0 - caption.bbox.y1 if side == "below" else caption.bbox.y0 - region.y1
+        if distance < -1.0:
+            continue
+        if best_distance is None or distance < best_distance:
+            best_distance = distance
+            best_region = region
+    return best_region
 
 
 def _count_panels(region: BBox, images: list[BBox]) -> int:
@@ -461,7 +514,6 @@ def detect_page(
     blocks = page_text_blocks(page, textpage=textpage)
     if not blocks:
         return []
-    body_size = body_font_size(blocks)
     page_rect = page_bbox(page)
     images = image_rects(page)
     clusters = [
@@ -469,20 +521,19 @@ def detect_page(
         for cluster in cluster_rects(graphic_rects(page))
         if not is_full_page(cluster, page_rect)
     ]
+    page_words = (
+        page.get_text("words", textpage=textpage)
+        if textpage is not None
+        else page.get_text("words")
+    )
     found: list[tuple[float, float, FigureCandidate]] = []
     used: list[BBox] = []
     finder_tables = [] if scanned else found_table_rects(page)
-    used_tables: set[int] = set()
 
     for caption in caption_blocks(blocks):
         kind = caption_kind(caption.text)
         if kind == "table":
-            table_index = _nearest_finder_table(caption, finder_tables, used_tables)
-            if table_index is not None:
-                used_tables.add(table_index)
-                region = finder_tables[table_index]
-            else:
-                region = _table_region(caption, blocks, clusters, body_size, page_rect.height)
+            region = _locate_captioned_table(caption, blocks, page_rect, page_words)
         else:
             region, side = _nearest_cluster(caption, clusters)
             if region is not None and side is not None:
@@ -509,8 +560,10 @@ def detect_page(
             )
         )
 
-    for table_index, box in enumerate(finder_tables):
-        if table_index in used_tables:
+    for box in finder_tables:
+        if any(box.intersects(region) for region in used):
+            continue
+        if not has_ruling_lines(page, box):
             continue
         used.append(box)
         found.append(
