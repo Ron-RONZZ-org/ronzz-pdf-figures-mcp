@@ -27,8 +27,14 @@ FILES = {
 
 
 def fetch_contract(wiki_url: str) -> dict:
+    # formatversion=2 is required: formatversion=1 applies MediaWiki's BC
+    # transform, which drops boolean schema keywords (additionalProperties: false)
     query = urllib.parse.urlencode(
-        {"action": "libresciencetools-dataset-contract", "format": "json"}
+        {
+            "action": "libresciencetools-dataset-contract",
+            "format": "json",
+            "formatversion": "2",
+        }
     )
     url = f"{wiki_url.rstrip('/')}/api.php?{query}"
     request = urllib.request.Request(
