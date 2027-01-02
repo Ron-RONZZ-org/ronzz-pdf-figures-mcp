@@ -2,9 +2,12 @@
 
 The detector is pure (no I/O, no MediaWiki): it takes a PyMuPDF page and
 returns :class:`FigureCandidate` records.  Captions are the anchors: a
-caption block is matched by :data:`CAPTION_RE`, then associated with the
-nearest graphic cluster above or below it.  Tables are bounded by their
-caption and the next vertical gap or heading.
+caption block is matched by :data:`CAPTION_RE` (or a heading caption such as
+``TABLE 1`` followed by an all-caps title), then associated with the nearest
+graphic cluster above or below it.  Tables are located by PyMuPDF's table
+finder when it finds one, otherwise bounded by their caption and the next
+vertical gap or heading; tables the finder locates without a matched caption
+are emitted with ``caption=None``.
 
 Scanned pages (no text layer, one full-page image) are detected separately;
 they need Tesseract OCR first (see :mod:`pdf_figures.ocr`).
@@ -12,17 +15,28 @@ they need Tesseract OCR first (see :mod:`pdf_figures.ocr`).
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 import pymupdf
 
+logger = logging.getLogger(__name__)
+
 CAPTION_RE = re.compile(
     r"^\s*(?P<kind>figure|fig\.?|table|scheme|chart|diagram|plate)\s*"
     r"(?P<number>S?\d+|[IVXLC]+)\s*[.:)\]\-\u2013\u2014]",
     re.IGNORECASE,
 )
+# Delimiter-less heading captions: "TABLE 1" or "TABLE 1 SPEED ESTIMATES …".
+CAPTION_HEADING_RE = re.compile(
+    r"^\s*(?P<kind>figure|fig\.?|table|scheme|chart|diagram|plate)\s+"
+    r"(?P<number>S?\d+|[IVXLC]+)(?:\s+(?P<title>\S.*))?$",
+    re.IGNORECASE,
+)
+CAPTION_TITLE_MAX = 140
+_LETTER_RE = re.compile(r"[A-Za-z]")
 
 # A block this much larger than the body text is a heading.
 HEADING_DELTA = 1.5
@@ -165,15 +179,79 @@ def body_font_size(blocks: list[TextBlock]) -> float:
     return sizes[len(sizes) // 2]
 
 
+def caption_match(text: str) -> re.Match[str] | None:
+    """Match a caption with punctuation after the number, or an all-caps heading.
+
+    ``TABLE 1 SPEED ESTIMATES …`` matches because the trailing title has no
+    lower-case letters; prose such as ``Table 2 summarizes our results`` does
+    not.
+    """
+    match = CAPTION_RE.match(text)
+    if match is not None:
+        return match
+    heading = CAPTION_HEADING_RE.match(text)
+    if heading is None:
+        return None
+    title = (heading.group("title") or "").strip()
+    if title == "":
+        return heading
+    if len(title) > CAPTION_TITLE_MAX:
+        return None
+    if _LETTER_RE.search(title) is not None and title == title.upper():
+        return heading
+    return None
+
+
 def caption_blocks(blocks: list[TextBlock]) -> list[TextBlock]:
-    return [block for block in blocks if CAPTION_RE.match(block.text)]
+    return [block for block in blocks if caption_match(block.text) is not None]
 
 
 def caption_kind(text: str) -> str:
-    match = CAPTION_RE.match(text)
+    match = caption_match(text)
     if match and match.group("kind").lower().startswith("table"):
         return "table"
     return "figure"
+
+
+def found_table_rects(page: pymupdf.Page) -> list[BBox]:
+    """Table bounding boxes located by PyMuPDF's text-layer table finder."""
+    try:
+        tables = page.find_tables().tables
+    except Exception as error:  # noqa: BLE001 - finder fallback: keep detections without tables
+        logger.warning("table finder failed on page %s: %s", getattr(page, "number", "?"), error)
+        return []
+    boxes: list[BBox] = []
+    for table in tables:
+        box = BBox.from_any(table.bbox)
+        if box.width > 2 and box.height > 2:
+            boxes.append(box)
+    return boxes
+
+
+def _nearest_finder_table(caption: TextBlock, tables: list[BBox], used: set[int]) -> int | None:
+    """The closest unused table box above or below the caption, same column."""
+    best_index: int | None = None
+    best_gap: float | None = None
+    for index, box in enumerate(tables):
+        if index in used:
+            continue
+        if box.x1 < caption.bbox.x0 or box.x0 > caption.bbox.x1:
+            continue
+        if box.intersects(caption.bbox):
+            gap = 0.0
+        else:
+            gap_below = box.y0 - caption.bbox.y1
+            gap_above = caption.bbox.y0 - box.y1
+            if 0 <= gap_below <= ASSOCIATION_WINDOW:
+                gap = gap_below
+            elif 0 <= gap_above <= ASSOCIATION_WINDOW:
+                gap = gap_above
+            else:
+                continue
+        if best_gap is None or gap < best_gap:
+            best_gap = gap
+            best_index = index
+    return best_index
 
 
 def image_rects(page: pymupdf.Page) -> list[BBox]:
@@ -393,19 +471,25 @@ def detect_page(
     ]
     found: list[tuple[float, float, FigureCandidate]] = []
     used: list[BBox] = []
+    finder_tables = [] if scanned else found_table_rects(page)
+    used_tables: set[int] = set()
 
     for caption in caption_blocks(blocks):
         kind = caption_kind(caption.text)
         if kind == "table":
-            region = _table_region(caption, blocks, clusters, body_size, page_rect.height)
+            table_index = _nearest_finder_table(caption, finder_tables, used_tables)
+            if table_index is not None:
+                used_tables.add(table_index)
+                region = finder_tables[table_index]
+            else:
+                region = _table_region(caption, blocks, clusters, body_size, page_rect.height)
         else:
             region, side = _nearest_cluster(caption, clusters)
             if region is not None and side is not None:
                 region = _merge_panels(region, clusters, side, caption, page_rect.width)
         if region is None:
             continue
-        if kind == "figure":
-            used.append(region)
+        used.append(region)
         found.append(
             (
                 caption.bbox.y0,
@@ -420,6 +504,29 @@ def detect_page(
                     embedded_raster=_embedded_raster(region, images),
                     panels=_count_panels(region, images),
                     area_pct=100.0 * region.area / page_rect.area,
+                    scanned=scanned,
+                ),
+            )
+        )
+
+    for table_index, box in enumerate(finder_tables):
+        if table_index in used_tables:
+            continue
+        used.append(box)
+        found.append(
+            (
+                box.y0,
+                box.x0,
+                FigureCandidate(
+                    index=0,
+                    kind="table",
+                    page=page_number,
+                    caption=None,
+                    bbox=box,
+                    caption_bbox=None,
+                    embedded_raster=_embedded_raster(box, images),
+                    panels=_count_panels(box, images),
+                    area_pct=100.0 * box.area / page_rect.area,
                     scanned=scanned,
                 ),
             )

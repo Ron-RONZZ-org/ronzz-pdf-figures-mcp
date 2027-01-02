@@ -1,0 +1,30 @@
+name: Live dataset contract
+
+# Weekly conformance check against the live wiki's
+# action=libresciencetools-dataset-contract. The snapshot in contract/ is the
+# offline copy this server validates against (no live fetch at runtime); this
+# job fails when the live contract and the committed snapshot differ.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-contract:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compare snapshot with the live dataset contract
+        env:
+          WIKI_URL: https://librescience.org
+        run: python3 tools/check_live_contract.py

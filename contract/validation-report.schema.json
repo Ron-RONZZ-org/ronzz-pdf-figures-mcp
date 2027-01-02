@@ -1,6 +1,6 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://wikibase.ronzz.org/contract/validation-report.schema.json",
+    "$id": "https://librescience.org/contract/validation-report.schema.json",
     "title": "Dataset manifest validation report",
     "type": "object",
     "additionalProperties": false,

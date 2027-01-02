@@ -1,6 +1,6 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "$id": "https://wikibase.ronzz.org/contract/dataset-envelope.schema.json",
+    "$id": "https://librescience.org/contract/dataset-envelope.schema.json",
     "title": "Dataset manifest transport envelope",
     "type": "object",
     "additionalProperties": false,
@@ -367,7 +367,8 @@
                                         "datatype",
                                         "role"
                                     ]
-                                }
+                                },
+                                "minItems": 1
                             },
                             "observations": {
                                 "type": "array",
@@ -474,7 +475,8 @@
                                         "row_label",
                                         "column_key"
                                     ]
-                                }
+                                },
+                                "minItems": 1
                             },
                             "footnotes": {
                                 "type": "array",
@@ -621,7 +623,8 @@
                             "columns",
                             "observations"
                         ]
-                    }
+                    },
+                    "minItems": 1
                 }
             },
             "required": [
