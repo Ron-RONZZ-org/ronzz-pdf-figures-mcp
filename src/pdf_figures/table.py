@@ -73,6 +73,20 @@ def extract_table(
     header, data, cell_rects, table_bbox = table_data
     if not data:
         raise TableExtractionError("the table has no data rows")
+    checks: list[dict[str, Any]] = []
+    box = BBox.from_any(table_bbox)
+    if not _box_inside(box, candidate.bbox):
+        checks.append(
+            {
+                "code": "table-bbox-outside-candidate",
+                "severity": "warning",
+                "path": "tables[0].table_bbox",
+                "message": (
+                    f"table bbox {box.to_list()} lies outside the candidate bbox "
+                    f"{candidate.bbox.to_list()}"
+                ),
+            }
+        )
 
     datatypes = [infer_datatype([row[i] for row in data]) for i in range(len(header))]
     column_keys = unique_keys([slug(value) or f"c{i + 1}" for i, value in enumerate(header)])
@@ -177,16 +191,58 @@ def extract_table(
             }
         ],
     }
-    report = build_report([manifest_table], TOOL_VERSION)
+    report = build_report([manifest_table], TOOL_VERSION, checks=checks)
     return manifest_table, report
+
+
+_CLIP_TOLERANCE = 1.0
+
+
+def _select_finder_table(found, clip: pymupdf.Rect):
+    """Largest finder table fully inside the candidate clip.
+
+    PyMuPDF 2.x can return tables outside the ``clip`` passed to
+    ``find_tables``; accepting one attributes another table's content to this
+    candidate.
+    """
+    contained = []
+    for table in found:
+        box = pymupdf.Rect(table.bbox)
+        if (
+            box.x0 >= clip.x0 - _CLIP_TOLERANCE
+            and box.y0 >= clip.y0 - _CLIP_TOLERANCE
+            and box.x1 <= clip.x1 + _CLIP_TOLERANCE
+            and box.y1 <= clip.y1 + _CLIP_TOLERANCE
+        ):
+            contained.append(table)
+    if not contained:
+        return None
+    return max(contained, key=lambda item: len(item.rows) * max(1, item.col_count))
+
+
+def _header_row_count(table: Any) -> int:
+    """One header row only when the finder returned real header names."""
+    names = [str(name or "") for name in (table.header.names or [])]
+    if not any(name.strip() for name in names):
+        return 0
+    return 1 if table.row_count > 1 else 0
+
+
+def _box_inside(inner: BBox, outer: BBox) -> bool:
+    return (
+        inner.x0 >= outer.x0 - _CLIP_TOLERANCE
+        and inner.y0 >= outer.y0 - _CLIP_TOLERANCE
+        and inner.x1 <= outer.x1 + _CLIP_TOLERANCE
+        and inner.y1 <= outer.y1 + _CLIP_TOLERANCE
+    )
 
 
 def _text_layer_table(page: pymupdf.Page, clip: pymupdf.Rect):
     found = page.find_tables(clip=clip).tables
-    if not found:
+    table = _select_finder_table(found, clip)
+    if table is None:
         return None
-    table = max(found, key=lambda item: len(item.rows) * max(1, item.col_count))
-    header_rows = 1 if table.header.names and table.row_count > 1 else 0
+    header_rows = _header_row_count(table)
     data_rows = table.rows[header_rows:]
     if not data_rows:
         return None
