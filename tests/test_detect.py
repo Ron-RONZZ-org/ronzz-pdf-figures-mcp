@@ -55,6 +55,24 @@ def test_table(fixtures):
     assert candidate.bbox.y1 < 350
 
 
+def test_table_heading_caption_without_punctuation(fixtures):
+    candidate = captioned(fixtures["table_heading"], "TABLE 1")
+    assert candidate.kind == "table"
+    assert candidate.bbox.y0 >= candidate.caption_bbox.y1
+    assert candidate.bbox.height > 30
+
+
+def test_uncaptioned_table_is_found_by_the_table_finder(fixtures):
+    tables = [
+        candidate
+        for candidate in inventory(fixtures["uncaptioned_table"]).candidates
+        if candidate.kind == "table"
+    ]
+    assert len(tables) == 1
+    assert tables[0].caption is None
+    assert tables[0].bbox.height > 30
+
+
 def test_multi_panel(fixtures):
     candidate = captioned(fixtures["multi_panel"], "Figure 3")
     assert candidate.panels >= 2

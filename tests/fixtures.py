@@ -84,6 +84,52 @@ def make_table(path: Path) -> Path:
     return path
 
 
+def make_table_heading(path: Path) -> Path:
+    """A table whose caption is an all-caps heading without punctuation after the number."""
+    pdf = canvas.Canvas(str(path), pagesize=A4)
+    pdf.setFont("Helvetica-Bold", 9)
+    pdf.drawString(70, PAGE_HEIGHT - 72, "TABLE 1")
+    pdf.drawString(70, PAGE_HEIGHT - 84, "SPEED ESTIMATES FOR THE VERBS")
+    rows = [
+        ("Verb", "Mean speed estimate"),
+        ("Smashed", "40.8"),
+        ("Hit", "34.0"),
+    ]
+    top = PAGE_HEIGHT - 120
+    for row, values in enumerate(rows):
+        y = top - row * 22
+        for column, value in enumerate(values):
+            pdf.setFont("Helvetica", 9)
+            pdf.drawString(74 + column * 140, y, value)
+        pdf.line(70, y - 4, 360, y - 4)
+    pdf.setFont("Helvetica", 10)
+    pdf.drawString(60, top - 140, "The table above is followed by body text after a large gap.")
+    pdf.showPage()
+    pdf.save()
+    return path
+
+
+def make_uncaptioned_table(path: Path) -> Path:
+    """A bordered table with no caption at all (found only by the table finder)."""
+    pdf = canvas.Canvas(str(path), pagesize=A4)
+    _body_text(pdf, lines=4)
+    rows = [
+        ("Group", "Value"),
+        ("A", "1"),
+        ("B", "2"),
+    ]
+    top = PAGE_HEIGHT - 300
+    for row, values in enumerate(rows):
+        y = top - row * 22
+        for column, value in enumerate(values):
+            pdf.setFont("Helvetica", 9)
+            pdf.drawString(74 + column * 140, y, value)
+        pdf.line(70, y - 4, 360, y - 4)
+    pdf.showPage()
+    pdf.save()
+    return path
+
+
 def make_table_footnote(path: Path) -> Path:
     pdf = canvas.Canvas(str(path), pagesize=A4)
     pdf.setFont("Helvetica-Bold", 10)
@@ -175,6 +221,8 @@ BUILDERS = {
     "raster": make_raster_figure,
     "vector": make_vector_figure,
     "table": make_table,
+    "table_heading": make_table_heading,
+    "uncaptioned_table": make_uncaptioned_table,
     "table_footnote": make_table_footnote,
     "false_caption": make_false_caption,
     "multi_panel": make_multi_panel,

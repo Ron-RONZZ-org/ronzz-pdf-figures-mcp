@@ -4,6 +4,7 @@ Tools:
   list_pdf_figures   inventory (no images)
   extract_pdf_figure one figure/table as a full-resolution PNG + preview
   extract_pdf_table  one table as a curated-dataset manifest envelope
+  build_dataset_manifest  assemble a manifest envelope from caller-supplied table data
   digitize_chart     a plot image (or PDF page) as a chart IR + review overlay
   render_pdf_region  escape hatch for an arbitrary page region
 """
@@ -26,7 +27,14 @@ from .detect import BBox
 from .digitize import digitize
 from .errors import ChartExtractionError
 from .inventory import Inventory, build_inventory
-from .manifest import build_envelope, build_manifest, slug, write_envelope
+from .manifest import (
+    TOOL_VERSION,
+    assemble_manifest,
+    build_envelope,
+    build_manifest,
+    slug,
+    write_envelope,
+)
 from .paths import AllowedRoots, PathNotAllowed
 from .render import DEFAULT_DPI, preview_png, render_png
 from .table import TableExtractionError, extract_table
@@ -124,10 +132,14 @@ def _image_block(png: bytes) -> ImageContent:
         "Inventory the figures, tables and captions of a PDF inside an allowed upload directory. "
         "Returns JSON (no images): index, kind (figure|table), page, caption, bbox, caption_bbox, "
         "embedded_raster, panels, area_pct, scanned. Captions are matched by a 'Figure N:' / "
-        "'Table N:' pattern; large uncaptioned graphic regions are listed with caption=null. "
-        "Scanned pages are reported in scanned_pages; pass ocr='auto' (default) to OCR them "
-        "with Tesseract (eng/fra/epo via ocr_langs). Show the table to the user and let them "
-        "pick indices before calling extract_pdf_figure."
+        "'Table N:' pattern or a heading caption such as 'TABLE 1' followed by an all-caps title; "
+        "tables that the text-layer table finder locates without a matched caption are listed "
+        "with kind='table' and caption=null, and large uncaptioned graphic regions as "
+        "kind='figure'. Figures and tables are always included — there is no kind/include_tables "
+        "argument; pass only filepath, pages, ocr, ocr_langs. Scanned pages are reported in "
+        "scanned_pages; pass ocr='auto' (default) to OCR them with Tesseract (eng/fra/epo via "
+        "ocr_langs). Show the table to the user and let them pick indices before calling "
+        "extract_pdf_figure."
     ),
 )
 def list_pdf_figures(
@@ -286,6 +298,46 @@ def extract_pdf_table(
         TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False, indent=1)),
         _image_block(preview),
     ]
+
+
+@mcp.tool(
+    name="build_dataset_manifest",
+    description=(
+        "Assemble the curated-dataset manifest envelope from table values that the caller "
+        "already has (no PDF parsing). Use this for an upload-only task, or when the table "
+        "finder cannot isolate a table. Pass dataset (object or JSON string with dataset_id, "
+        "title, source_page, source_item, access_tier, doi/year/licence/rights_basis defaults) "
+        "and tables (a non-empty list of table specs, or JSON). Each table spec carries "
+        "columns (objects with label and optional column_key/datatype/role/unit/description/"
+        "panel_key) and rows (lists or objects of cell values, first cell is the row label), "
+        "plus optional table_number, caption, page, pdf_file, pdf_sha1, pdf_revision, "
+        "footnotes ([{footnote_key,text,scope,marker_raw}]), footnote_keys (one list per row) "
+        "and provenance fields (extractor, method, confidence, review_status, notes). "
+        "Datatypes are inferred per column when omitted. Returns the same envelope "
+        "({ manifest, validation_report, manifest_path }) as extract_pdf_table, written under "
+        "<output>/manifests/; hand it to dataset-upsert unchanged. method defaults to 'manual' "
+        "and extractor to 'supplied-by-parent'. The wiki remains the authoritative validator."
+    ),
+)
+def build_dataset_manifest(
+    dataset: dict | str,
+    tables: list[dict] | str,
+) -> list[TextContent]:
+    if isinstance(dataset, str):
+        try:
+            dataset = json.loads(dataset)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"dataset is not valid JSON: {error}") from error
+    if isinstance(tables, str):
+        try:
+            tables = json.loads(tables)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"tables is not valid JSON: {error}") from error
+    manifest, report = assemble_manifest(dataset, tables, tool_version=TOOL_VERSION)
+    envelope = build_envelope(manifest, report)
+    manifest_path = write_envelope(envelope, OUTPUT_DIR)
+    envelope["manifest_path"] = str(manifest_path)
+    return [TextContent(type="text", text=json.dumps(envelope, ensure_ascii=False, indent=1))]
 
 
 @mcp.tool(

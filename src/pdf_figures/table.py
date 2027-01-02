@@ -14,24 +14,24 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 import pymupdf
 
 from .detect import BBox, FigureCandidate
-
-try:
-    TOOL_VERSION = version("pdf-figures-mcp")
-except PackageNotFoundError:  # pragma: no cover - source checkout without install
-    TOOL_VERSION = "0.1.0"
+from .manifest import (
+    TOOL_VERSION,
+    apply_typed_value,
+    build_report,
+    infer_datatype,
+    role_for,
+    slug,
+    unique_keys,
+)
 
 MARKER_RE = re.compile(r"([\u2020\u2021\u00a7\u00b6*]+)\s*$")
 NOTE_RE = re.compile(r"^\s*([\u2020\u2021\u00a7\u00b6*]+)\s*(.+)$")
 TABLE_NUMBER_RE = re.compile(r"\bTable\s+([A-Za-z]?\d+[A-Za-z]?)", re.IGNORECASE)
-INT_RE = re.compile(r"^-?\d+$")
-FLOAT_RE = re.compile(r"^-?\d+\.\d+$")
-DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class TableExtractionError(RuntimeError):
@@ -74,10 +74,10 @@ def extract_table(
     if not data:
         raise TableExtractionError("the table has no data rows")
 
-    datatypes = [_infer_datatype([row[i] for row in data]) for i in range(len(header))]
-    column_keys = _unique_keys([_slug(value) or f"c{i + 1}" for i, value in enumerate(header)])
+    datatypes = [infer_datatype([row[i] for row in data]) for i in range(len(header))]
+    column_keys = unique_keys([slug(value) or f"c{i + 1}" for i, value in enumerate(header)])
     table_number = _table_number(candidate.caption, candidate.index)
-    table_id = f"{dataset_id}-t{_slug(table_number)}"
+    table_id = f"{dataset_id}-t{slug(table_number)}"
     page_label = str(candidate.page)
 
     markers = _markers(data)
@@ -91,7 +91,7 @@ def extract_table(
             "description": None,
             "unit": None,
             "datatype": datatypes[i],
-            "role": _role(i, datatypes[i]),
+            "role": role_for(i, datatypes[i]),
             "missing_token": "—",
             "sort_order": i + 1,
             "column_parent_key": None,
@@ -109,7 +109,7 @@ def extract_table(
             observation = {
                 "panel_key": "p1",
                 "row_index": ri,
-                "row_key": _slug(row_label) or f"row{ri}",
+                "row_key": slug(row_label) or f"row{ri}",
                 "row_label": row_label or f"Row {ri}",
                 "row_path": row_label or f"Row {ri}",
                 "row_parent_key": None,
@@ -125,7 +125,7 @@ def extract_table(
                 "source_page": page_label,
                 "cell_bbox": cell_rects[ri - 1][ci] if ri - 1 < len(cell_rects) else None,
             }
-            _typed_value(observation, datatypes[ci], text)
+            apply_typed_value(observation, datatypes[ci], text)
             observations.append(observation)
 
     manifest_table = {
@@ -177,7 +177,7 @@ def extract_table(
             }
         ],
     }
-    report = _report(manifest_table)
+    report = build_report([manifest_table], TOOL_VERSION)
     return manifest_table, report
 
 
@@ -267,34 +267,6 @@ def _rect(rect: Iterable[float] | None) -> list[float] | None:
     return None if rect is None else [round(float(v), 2) for v in rect]
 
 
-def _infer_datatype(values: list[str]) -> str:
-    present = [value for value in values if value.strip() != ""]
-    if not present:
-        return "text"
-    if all(INT_RE.match(value) for value in present):
-        return "integer"
-    if all(INT_RE.match(value) or FLOAT_RE.match(value) for value in present):
-        return "float"
-    if all(DATE_RE.match(value) for value in present):
-        return "date"
-    return "text"
-
-
-def _role(index: int, datatype: str) -> str:
-    if index == 0:
-        return "dimension"
-    return "measure" if datatype in {"integer", "float"} else "note"
-
-
-def _typed_value(observation: dict[str, Any], datatype: str, text: str) -> None:
-    if datatype == "integer" and INT_RE.match(text):
-        observation["value_int"] = int(text)
-    elif datatype == "float" and (INT_RE.match(text) or FLOAT_RE.match(text)):
-        observation["value_float"] = float(text)
-    elif datatype == "date" and DATE_RE.match(text):
-        observation["value_date"] = text
-
-
 def _table_number(caption: str | None, index: int) -> str:
     if caption:
         match = TABLE_NUMBER_RE.search(caption)
@@ -364,80 +336,6 @@ def _footnotes(markers: dict[str, str], notes: dict[str, str]) -> list[dict[str,
             }
         )
     return footnotes
-
-
-def _report(table: dict[str, Any]) -> dict[str, Any]:
-    checks: list[dict[str, Any]] = []
-    if not table["columns"]:
-        checks.append(
-            {
-                "code": "manifest-invalid",
-                "severity": "error",
-                "path": "tables[0].columns",
-                "message": "no columns were detected",
-            }
-        )
-    if not table["observations"]:
-        checks.append(
-            {
-                "code": "manifest-invalid",
-                "severity": "error",
-                "path": "tables[0].observations",
-                "message": "no data rows were detected",
-            }
-        )
-    for footnote in table["footnotes"]:
-        if footnote["status"] == "missing_note":
-            checks.append(
-                {
-                    "code": "referential-integrity",
-                    "severity": "warning",
-                    "path": f"tables[0].footnotes[{footnote['footnote_key']}]",
-                    "message": f"marker {footnote['marker_raw']} has no note",
-                }
-            )
-        if footnote["status"] == "orphan_note":
-            checks.append(
-                {
-                    "code": "referential-integrity",
-                    "severity": "warning",
-                    "path": f"tables[0].footnotes[{footnote['footnote_key']}]",
-                    "message": f"note {footnote['marker_raw']} is not referenced",
-                }
-            )
-    status = (
-        "errors"
-        if any(c["severity"] == "error" for c in checks)
-        else ("warnings" if checks else "ok")
-    )
-    return {
-        "status": status,
-        "checks": checks,
-        "summary": {
-            "tables": 1,
-            "panels": len(table["panels"]),
-            "columns": len(table["columns"]),
-            "observations": len(table["observations"]),
-            "footnotes": len(table["footnotes"]),
-        },
-        "tool": "pdf-figures-mcp",
-        "tool_version": TOOL_VERSION,
-        "generated_at": _now(),
-    }
-
-
-def _slug(value: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
-
-
-def _unique_keys(keys: list[str]) -> list[str]:
-    seen: dict[str, int] = {}
-    out = []
-    for key in keys:
-        count = seen.get(key, 0)
-        seen[key] = count + 1
-        out.append(key if count == 0 else f"{key}-{count + 1}")
-    return out
 
 
 def _now() -> str:

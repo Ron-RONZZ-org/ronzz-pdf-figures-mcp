@@ -45,6 +45,30 @@ def test_extract_table_maps_rows_columns_and_typed_values(fixtures) -> None:
     jsonschema.validate(manifest, load("dataset-manifest.schema.json"))
 
 
+def test_extract_table_with_a_heading_caption_fixture(fixtures) -> None:
+    path = fixtures["table_heading"]
+    with pymupdf.open(path) as doc:
+        inventory = build_inventory(doc)
+        candidate = next(item for item in inventory.candidates if item.kind == "table")
+        table, report = extract_table(
+            doc[candidate.page - 1],
+            candidate,
+            dataset_id="heading-2026",
+            pdf_file=path.name,
+            pdf_sha1=hashlib.sha1(path.read_bytes()).hexdigest(),
+        )
+    assert table["table_number"] == "1"
+    assert [column["label"] for column in table["columns"]][0] == "Verb"
+    assert table["observations"][1]["value_float"] == 40.8
+    assert report["status"] == "ok"
+    manifest = {
+        "manifest_version": "1.0",
+        "dataset": {"dataset_id": "heading-2026", "title": "Heading", "access_tier": "public"},
+        "tables": [table],
+    }
+    jsonschema.validate(manifest, load("dataset-manifest.schema.json"))
+
+
 def test_extract_table_pairs_footnotes(fixtures) -> None:
     path = fixtures["table_footnote"]
     with pymupdf.open(path) as doc:

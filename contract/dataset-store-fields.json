@@ -1,0 +1,523 @@
+{
+    "manifest_version": "1.0",
+    "table_prefix": "wb_dataset_",
+    "fields": {
+        "manifest_version": {
+            "store": "datasets.manifest_version",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ]
+        },
+        "dataset.dataset_id": {
+            "store": "datasets.dataset_id",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ]
+        },
+        "dataset.title": {
+            "store": "datasets.title",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ]
+        },
+        "dataset.description": {
+            "store": "datasets.description",
+            "requiredFor": []
+        },
+        "dataset.source_page": {
+            "store": "datasets.source_page",
+            "requiredFor": [
+                "apply"
+            ]
+        },
+        "dataset.source_item": {
+            "store": "datasets.source_item",
+            "requiredFor": [
+                "apply"
+            ]
+        },
+        "dataset.doi": {
+            "store": "datasets.doi",
+            "requiredFor": []
+        },
+        "dataset.year": {
+            "store": "datasets.year",
+            "requiredFor": []
+        },
+        "dataset.licence": {
+            "store": "datasets.licence",
+            "requiredFor": []
+        },
+        "dataset.licence_label": {
+            "store": "datasets.licence_label",
+            "requiredFor": []
+        },
+        "dataset.rights_basis": {
+            "store": "datasets.rights_basis",
+            "requiredFor": []
+        },
+        "dataset.rights_basis_label": {
+            "store": "datasets.rights_basis_label",
+            "requiredFor": []
+        },
+        "dataset.access_tier": {
+            "store": "datasets.access_tier",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ]
+        },
+        "dataset.curator": {
+            "store": "datasets.curator",
+            "requiredFor": []
+        },
+        "dataset.status": {
+            "store": "datasets.status",
+            "requiredFor": []
+        },
+        "tables[].table_id": {
+            "store": "data_tables.table_id",
+            "requiredFor": [],
+            "itemScoped": true,
+            "generatedIfMissing": true
+        },
+        "tables[].table_number": {
+            "store": "data_tables.table_number",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].caption": {
+            "store": "data_tables.caption",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].page": {
+            "store": "data_tables.page",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].page_start": {
+            "store": "data_tables.page_start",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].page_end": {
+            "store": "data_tables.page_end",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].table_bbox": {
+            "store": "data_tables.table_bbox",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].caption_bbox": {
+            "store": "data_tables.caption_bbox",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].source_index": {
+            "store": "data_tables.source_index",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].pdf_file": {
+            "store": "data_tables.pdf_file",
+            "requiredFor": [
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].pdf_sha1": {
+            "store": "data_tables.pdf_sha1",
+            "requiredFor": [
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].pdf_revision": {
+            "store": "data_tables.pdf_revision",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].source_file_access": {
+            "store": "data_tables.source_file_access",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extractor": {
+            "store": "data_tables.extractor",
+            "requiredFor": [
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].extractor_version": {
+            "store": "data_tables.extractor_version",
+            "requiredFor": [
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].method": {
+            "store": "data_tables.method",
+            "requiredFor": [
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].confidence": {
+            "store": "data_tables.confidence",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].review_status": {
+            "store": "data_tables.review_status",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].reviewer": {
+            "store": "data_tables.reviewer",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].review_date": {
+            "store": "data_tables.review_date",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].notes": {
+            "store": "data_tables.notes",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].panels[].panel_key": {
+            "store": "panels.panel_key",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].panels[].panel_label": {
+            "store": "panels.panel_label",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].panels[].panel_order": {
+            "store": "panels.panel_order",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].panels[].description": {
+            "store": "panels.description",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].columns[].panel_key": {
+            "store": "data_columns.panel_key",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].columns[].column_key": {
+            "store": "data_columns.column_key",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].columns[].label": {
+            "store": "data_columns.label",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].columns[].description": {
+            "store": "data_columns.description",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].columns[].unit": {
+            "store": "data_columns.unit",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].columns[].datatype": {
+            "store": "data_columns.datatype",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].columns[].role": {
+            "store": "data_columns.role",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].columns[].missing_token": {
+            "store": "data_columns.missing_token",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].columns[].sort_order": {
+            "store": "data_columns.sort_order",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].columns[].column_parent_key": {
+            "store": "data_columns.column_parent_key",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].columns[].column_level": {
+            "store": "data_columns.column_level",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].panel_key": {
+            "store": "observations.panel_key",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].row_index": {
+            "store": "observations.row_index",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].observations[].row_key": {
+            "store": "observations.row_key",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].observations[].row_label": {
+            "store": "observations.row_label",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].observations[].row_path": {
+            "store": "observations.row_path",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].row_parent_key": {
+            "store": "observations.row_parent_key",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].row_depth": {
+            "store": "observations.row_depth",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].column_key": {
+            "store": "observations.column_key",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].observations[].value_float": {
+            "store": "observations.value_float",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].value_int": {
+            "store": "observations.value_int",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].value_text": {
+            "store": "observations.value_text",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].value_date": {
+            "store": "observations.value_date",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].flag_significant": {
+            "store": "observations.flag_significant",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].flag_note": {
+            "store": "observations.flag_note",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].footnote_keys": {
+            "store": "observations.footnote_keys",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].source_page": {
+            "store": "observations.source_page",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].observations[].cell_bbox": {
+            "store": "observations.cell_bbox",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].footnotes[].footnote_key": {
+            "store": "footnotes.footnote_key",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].footnotes[].marker_raw": {
+            "store": "footnotes.marker_raw",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].footnotes[].text": {
+            "store": "footnotes.text",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].footnotes[].scope": {
+            "store": "footnotes.scope",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].footnotes[].language": {
+            "store": "footnotes.language",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].footnotes[].sort_order": {
+            "store": "footnotes.sort_order",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].footnotes[].status": {
+            "store": "footnotes.status",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].run_id": {
+            "store": "extraction_runs.run_id",
+            "requiredFor": [
+                "validate",
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].tool": {
+            "store": "extraction_runs.tool",
+            "requiredFor": [
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].tool_version": {
+            "store": "extraction_runs.tool_version",
+            "requiredFor": [
+                "apply"
+            ],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].model": {
+            "store": "extraction_runs.model",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].prompt_version": {
+            "store": "extraction_runs.prompt_version",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].started_at": {
+            "store": "extraction_runs.started_at",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].finished_at": {
+            "store": "extraction_runs.finished_at",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].status": {
+            "store": "extraction_runs.status",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].confidence": {
+            "store": "extraction_runs.confidence",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].report_json": {
+            "store": "extraction_runs.report_json",
+            "requiredFor": [],
+            "itemScoped": true
+        },
+        "tables[].extraction_runs[].diff_json": {
+            "store": "extraction_runs.diff_json",
+            "requiredFor": [],
+            "itemScoped": true
+        }
+    },
+    "generated": {
+        "datasets.search_text": "dataset.title, dataset.description, dataset.source_page, dataset.doi",
+        "datasets.manifest_hash": "sha256(manifest)",
+        "datasets.manifest_revision": "saved manifest page revision",
+        "datasets.created_at": "now",
+        "datasets.updated_at": "now",
+        "data_tables.dataset_id": "dataset.dataset_id",
+        "data_tables.search_text": "tables[].caption, tables[].notes",
+        "data_tables.created_at": "now",
+        "data_tables.updated_at": "now",
+        "panels.panel_id": "table_id + panel_key",
+        "panels.table_id": "tables[].table_id",
+        "data_columns.column_id": "table_id + panel_key + column_key",
+        "data_columns.table_id": "tables[].table_id",
+        "data_columns.search_text": "tables[].columns[].label, description, unit",
+        "observations.obs_id": "table_id + row_index + panel_key + column_key",
+        "observations.table_id": "tables[].table_id",
+        "observations.search_text": "row_label, value_text",
+        "footnotes.footnote_id": "table_id + footnote_key",
+        "footnotes.table_id": "tables[].table_id",
+        "footnotes.search_text": "tables[].footnotes[].text",
+        "extraction_runs.table_id": "tables[].table_id"
+    }
+}
