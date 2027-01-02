@@ -247,6 +247,11 @@ def summarise_tables(tables: list[dict[str, Any]]) -> dict[str, int]:
     }
 
 
+FALLBACK_COLUMN_RE = re.compile(r"^column \d+$", re.IGNORECASE)
+MULTI_NUMERIC_RE = re.compile(r"\d\S*\s+\d")
+NUMERIC_CELL_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:\s+[+-]?(?:\d+\.?\d*|\.\d+))*$")
+
+
 def table_checks(table: dict[str, Any], index: int = 0) -> list[dict[str, Any]]:
     """Advisory checks for one manifest table (the wiki stays authoritative)."""
     checks: list[dict[str, Any]] = []
@@ -268,6 +273,51 @@ def table_checks(table: dict[str, Any], index: int = 0) -> list[dict[str, Any]]:
                 "message": "no data rows were detected",
             }
         )
+    columns = table.get("columns") or []
+    observations = table.get("observations") or []
+    for column_index, column in enumerate(columns):
+        label = str(column.get("label") or "")
+        if FALLBACK_COLUMN_RE.match(label.strip()):
+            checks.append(
+                {
+                    "code": "header-not-identified",
+                    "severity": "warning",
+                    "path": f"tables[{index}].columns[{column_index}].label",
+                    "message": f"column {column_index + 1} has fallback label {label!r}",
+                }
+            )
+        if column.get("datatype") != "text":
+            continue
+        column_key = column.get("column_key")
+        values = [
+            str(observation.get("value_text") or "").strip()
+            for observation in observations
+            if observation.get("column_key") == column_key
+        ]
+        present = [value for value in values if value]
+        if present and all(NUMERIC_CELL_RE.match(value) for value in present):
+            checks.append(
+                {
+                    "code": "column-typed-text",
+                    "severity": "warning",
+                    "path": f"tables[{index}].columns[{column_index}].datatype",
+                    "message": f"column {label!r} holds numeric values but has datatype 'text'",
+                }
+            )
+    for observation_index, observation in enumerate(observations):
+        value_text = str(observation.get("value_text") or "")
+        if MULTI_NUMERIC_RE.search(value_text):
+            checks.append(
+                {
+                    "code": "cell-multiline",
+                    "severity": "warning",
+                    "path": f"tables[{index}].observations[{observation_index}].value_text",
+                    "message": (
+                        f"cell {value_text!r} contains several numeric tokens "
+                        "(merged rows or columns?)"
+                    ),
+                }
+            )
     for footnote in table.get("footnotes") or []:
         if footnote.get("status") == "missing_note":
             checks.append(
